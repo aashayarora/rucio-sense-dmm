@@ -14,7 +14,8 @@ def release_endpoints_and_addresses(req, session):
             req.src_endpoint.set_allocated(is_allocated=False, session=session)
         if req.dst_endpoint:
             req.dst_endpoint.set_allocated(is_allocated=False, session=session)
-            
+        session.flush()
+
         alloc_rule_id = getattr(req, 'sense_alloc_rule_id', None) or req.rule_id
         # Free from the logical site's pool: that is where the subnet came from.
         if req.src_pool_site:

@@ -141,9 +141,11 @@ class DMM:
             canceller, deleter
         ]
 
+        intake = () if config_get("db", "db_type", default="postgresql") == "sqlite" else (rucio_init, allocator)
+
         logging.info("Starting all daemon threads")
         for daemon in daemons:
-            thread = daemon.start(self.lock)
+            thread = daemon.start(threading.Lock() if daemon in intake else self.lock)
             if thread:
                 self.threads.append(thread)
 

@@ -44,7 +44,7 @@ class AllocatorDaemon(DaemonBase):
         threw before release_endpoints_and_addresses() was reached).  It is
         safe to clear the flag and reuse the endpoint.
         """
-        holders = Request.get_by_status(statuses=list(_ACTIVE_STATUSES), session=session)
+        holders = Request.get_by_status(statuses=list(_ACTIVE_STATUSES), session=session, use_lock=False)
         for req in holders:
             if req.src_endpoint_ == endpoint.id or req.dst_endpoint_ == endpoint.id:
                 return False
@@ -70,7 +70,7 @@ class AllocatorDaemon(DaemonBase):
     def _reuse_finished_request(self, new_request, session, claimed_rule_ids: set) -> bool:
         # A finished request's circuit stays up at its allocated bandwidth for
         # sense_keep_alive_seconds before the canceller takes it down.
-        reqs_finished = Request.get_by_status(statuses=[RequestStatus.FINISHED], session=session)
+        reqs_finished = Request.get_by_status(statuses=[RequestStatus.FINISHED], session=session, use_lock=False)
         for req_fin in reqs_finished:
             if req_fin.rule_id in claimed_rule_ids:
                 continue
@@ -109,6 +109,10 @@ class AllocatorDaemon(DaemonBase):
             )
 
             if same_direction or reverse_direction:
+                session.refresh(req_fin, with_for_update=True)
+                if req_fin.transfer_status != RequestStatus.FINISHED or not is_circuit_active(req_fin.sense_circuit_status):
+                    continue
+
                 reused_src_endpoint = req_fin.src_endpoint if same_direction else req_fin.dst_endpoint
                 reused_dst_endpoint = req_fin.dst_endpoint if same_direction else req_fin.src_endpoint
                 reused_src_uri = req_fin.sense_src_uri if same_direction else req_fin.sense_dst_uri
