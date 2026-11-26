@@ -175,6 +175,7 @@ li {
 .stat-card:hover { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08); }
 .stat-card:active { transform: translateY(1px); }
 .stat-card.is-active { box-shadow: 0 0 0 2px #0078D4 inset; }
+a.stat-card { text-decoration: none; color: inherit; }
 
 .stat-num { font-size: 26px; font-weight: 700; color: #0f172a; line-height: 1; }
 .stat-label {
@@ -210,6 +211,22 @@ li {
 
 tbody tr.row-failed { background-color: #fef2f2; }
 tbody tr.row-failed:hover { background-color: #fee2e2; }
+
+td.cell-wrap { white-space: normal; }
+
+.pager {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 12px 0 4px;
+    font-size: 13px;
+    color: #475569;
+}
+.pager-page { padding: 0 6px; }
+.pager-size { margin-left: auto; }
+.pager-size select { margin-left: 6px; padding: 3px 6px; font-size: 13px; }
+.btn.is-disabled { opacity: 0.45; cursor: default; pointer-events: none; }
 
 .empty-state {
     text-align: center;

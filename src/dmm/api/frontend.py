@@ -3,10 +3,14 @@ import hashlib
 import os
 import re
 import asyncio
+import csv
+import io
+import math
 from hmac import compare_digest
 from datetime import datetime, timezone
 from json import JSONDecodeError
 from typing import Optional
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
@@ -14,7 +18,7 @@ from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from sqlmodel import select
+from sqlmodel import or_, select
 
 from dmm import LOG_BACKUP_COUNT, LOG_FILE
 from dmm.api.auth import LoginRequired, build_router, current_user, login_enabled
@@ -28,7 +32,7 @@ from dmm.core.config import config_get_float
 from dmm.core.allocation import refresh_all_sites
 from dmm.core.sense_triage import RECOMMENDATIONS
 from dmm.core.health import health_report
-from dmm.api.serializers import mesh_to_dict, request_to_dict, site_to_dict
+from dmm.api.serializers import _iso, mesh_to_dict, request_to_dict, site_to_dict
 from dmm.core.sense import cancel_link, delete_instance
 from dmm.core.utils import release_endpoints_and_addresses
 
@@ -59,6 +63,7 @@ def _static_version(name):
 templates.env.globals["css_version"] = _static_version("styles.css")
 templates.env.globals["js_version"] = _static_version("ui.js")
 templates.env.globals["current_user"] = current_user
+templates.env.filters["iso_utc"] = _iso
 
 api = FastAPI()
 api.mount("/static", StaticFiles(directory=static_folder), name="static")
@@ -549,16 +554,152 @@ async def handle_client(rule_id: str, session=None):
 # response_class on the three template handlers below is not cosmetic: without
 # it FastAPI documents them as application/json, which is what the generated
 # OpenAPI spec advertised while the handlers returned HTML.
+INDEX_GROUPS = {
+    "active": [RequestStatus.PROVISIONED],
+    "finished": [RequestStatus.FINISHED, RequestStatus.CANCELED, RequestStatus.DELETED],
+    "failed": [RequestStatus.FAILED, RequestStatus.REJECTED],
+}
+# Counted under Total only; every status not named anywhere is "progress".
+_UNGROUPED = [RequestStatus.NOT_SENSE]
+_INDEX_FILTERS = ("all", "active", "progress", "finished", "failed")
+PER_PAGE_CHOICES = (50, 100, 250, 500)
+DEFAULT_PER_PAGE = 100
+
+
+def _group_of(status):
+    if status in _UNGROUPED:
+        return None
+    for group, statuses in INDEX_GROUPS.items():
+        if status in statuses:
+            return group
+    return "progress"
+
+
+def _group_filter(group):
+    if group == "progress":
+        named = [s for statuses in INDEX_GROUPS.values() for s in statuses] + _UNGROUPED
+        return [or_(DBRequest.transfer_status.is_(None), DBRequest.transfer_status.notin_(named))]
+    if group in INDEX_GROUPS:
+        return [DBRequest.transfer_status.in_(INDEX_GROUPS[group])]
+    return []
+
+
+def _status_counts(session):
+    counts = dict.fromkeys(_INDEX_FILTERS, 0)
+    for status, n in DBRequest.count_by_status(session=session).items():
+        counts["all"] += n
+        group = _group_of(status)
+        if group:
+            counts[group] += n
+    return counts
+
+
+def _index_where(group, term):
+    where = _group_filter(group)
+    if term:
+        where.append(DBRequest.search_filter(term))
+    return where
+
+
+_INDEX_ORDER = (DBRequest.created_at.desc(), DBRequest.rule_id)
+
+
+def _index_url(path="/", group="all", q="", page=1, per_page=DEFAULT_PER_PAGE):
+    params = {}
+    if group != "all":
+        params["filter"] = group
+    if q:
+        params["q"] = q
+    if page != 1:
+        params["page"] = page
+    if per_page != DEFAULT_PER_PAGE:
+        params["per_page"] = per_page
+    return path + ("?" + urlencode(params) if params else "")
+
+
 @api.get("/", response_class=HTMLResponse)
 @databased
-def get_dmm_status(request: Request, session=None):
+def get_dmm_status(
+    request: Request,
+    group: str = Query("all", alias="filter"),
+    q: str = Query(""),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(DEFAULT_PER_PAGE, ge=1, le=max(PER_PAGE_CHOICES)),
+    session=None,
+):
     try:
-        reqs = DBRequest.get_all(session=session)
-        reqs.sort(key=lambda r: r.created_at or datetime.min, reverse=True)
-        return templates.TemplateResponse(request, "index.html", {"data": reqs})
+        group = group if group in _INDEX_FILTERS else "all"
+        term = q.strip()
+        counts = _status_counts(session)
+        where = _index_where(group, term)
+        total = DBRequest.count(session=session, where=where) if term else counts[group]
+        pages = max(1, math.ceil(total / per_page))
+        page = min(page, pages)
+        reqs = DBRequest.list_page(
+            session=session, where=where, order_by=_INDEX_ORDER,
+            limit=per_page, offset=(page - 1) * per_page,
+            defer_also=("fts_summary", "failure_reason"),
+        )
+        state = {"group": group, "q": term, "page": page, "per_page": per_page}
+        return templates.TemplateResponse(request, "index.html", {
+            "data": reqs,
+            "counts": counts,
+            "total": total,
+            "pages": pages,
+            "first": (page - 1) * per_page + 1 if reqs else 0,
+            "last": (page - 1) * per_page + len(reqs),
+            "per_page_choices": sorted({*PER_PAGE_CHOICES, per_page}),
+            "default_per_page": DEFAULT_PER_PAGE,
+            "csv_url": _index_url("/requests.csv", group, term),
+            "url": lambda path="/", **changes: _index_url(path, **{**state, **changes}),
+            **state,
+        })
     except Exception as e:
         logging.error(e, exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
+
+
+_CSV_COLUMNS = (
+    "Rule ID", "Added (UTC)", "DMM Status", "SENSE Status",
+    "Source RSE", "Source IPv6 Range", "Source Hostname",
+    "Destination RSE", "Destination IPv6 Range", "Destination Hostname",
+    "Priority", "Size (GB)", "Allocated Bandwidth (Gbps)",
+)
+
+
+def _csv_row(req):
+    def endpoint(ep, field):
+        return getattr(ep, field) if ep else ""
+
+    def num(value, scale):
+        return "" if value is None else round(value / scale, 2)
+
+    return (
+        req.rule_id, _iso(req.created_at) or "",
+        req.transfer_status or "UNKNOWN", req.sense_circuit_status or "",
+        req.src_site_ or "", endpoint(req.src_endpoint, "ip_range"), endpoint(req.src_endpoint, "hostname"),
+        req.dst_site_ or "", endpoint(req.dst_endpoint, "ip_range"), endpoint(req.dst_endpoint, "hostname"),
+        "" if req.priority is None else req.priority,
+        num(req.rule_size, 1024 ** 3), num(req.allocated_bandwidth_mbps, 1000),
+    )
+
+
+@api.get("/requests.csv", response_class=PlainTextResponse)
+@databased
+def export_requests_csv(group: str = Query("all", alias="filter"), q: str = Query(""), session=None):
+    """Every rule matching the home page's filter and search, not just one page of them."""
+    group = group if group in _INDEX_FILTERS else "all"
+    reqs = DBRequest.list_page(
+        session=session, where=_index_where(group, q.strip()), order_by=_INDEX_ORDER,
+        defer_also=("fts_summary", "failure_reason"),
+    )
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(_CSV_COLUMNS)
+    writer.writerows(_csv_row(r) for r in reqs)
+    filename = "dmm-requests-" + datetime.now(timezone.utc).strftime("%Y-%m-%d-%H-%M-%S") + ".csv"
+    return PlainTextResponse(out.getvalue(), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 @api.get("/sites", response_class=HTMLResponse)
 @databased
@@ -610,27 +751,22 @@ async def api_list_requests(
     session=None,
 ):
     try:
-        reqs = DBRequest.get_all(session=session)
-
+        where = []
         if status:
-            reqs = [r for r in reqs if str(r.transfer_status or "") == status]
+            where.append(DBRequest.transfer_status == status)
         if site:
-            reqs = [
-                r for r in reqs
-                if site in (
-                    r.src_site.name if r.src_site else None,
-                    r.dst_site.name if r.dst_site else None,
-                    r.src_logical_site,
-                    r.dst_logical_site,
-                )
-            ]
+            where.append(or_(
+                DBRequest.src_site_ == site, DBRequest.dst_site_ == site,
+                DBRequest.src_logical_site == site, DBRequest.dst_logical_site == site,
+            ))
         if sense_uuid:
-            reqs = [r for r in reqs if r.sense_uuid == sense_uuid]
+            where.append(DBRequest.sense_uuid == sense_uuid)
 
+        total = DBRequest.count(session=session, where=where)
         # Stable order, so offset/limit paging cannot skip or repeat a row.
-        reqs.sort(key=lambda r: r.rule_id)
-        total = len(reqs)
-        page = reqs[offset:offset + limit]
+        page = DBRequest.list_page(
+            session=session, where=where, order_by=(DBRequest.rule_id,), limit=limit, offset=offset,
+        )
 
         return JSONResponse(content={
             "total": total,

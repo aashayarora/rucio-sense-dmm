@@ -21,39 +21,33 @@
 
     <div class="container">
         <div class="stats" id="stats">
-            <button class="stat-card stat-total is-active" data-filter="all">
-                <span class="stat-num" id="count-all">0</span><span class="stat-label">Total</span>
-            </button>
-            <button class="stat-card stat-active" data-filter="active">
-                <span class="stat-num" id="count-active">0</span><span class="stat-label">Active</span>
-            </button>
-            <button class="stat-card stat-progress" data-filter="progress">
-                <span class="stat-num" id="count-progress">0</span><span class="stat-label">In Progress</span>
-            </button>
-            <button class="stat-card stat-finished" data-filter="finished">
-                <span class="stat-num" id="count-finished">0</span><span class="stat-label">Finished</span>
-            </button>
-            <button class="stat-card stat-failed" data-filter="failed">
-                <span class="stat-num" id="count-failed">0</span><span class="stat-label">Failed</span>
-            </button>
+            {% for key, label in [('all', 'Total'), ('active', 'Active'), ('progress', 'In Progress'), ('finished', 'Finished'), ('failed', 'Failed')] %}
+            <a class="stat-card stat-{{ 'total' if key == 'all' else key }}{% if group == key %} is-active{% endif %}" href="{{ url(group=key, page=1) }}">
+                <span class="stat-num">{{ counts[key] }}</span><span class="stat-label">{{ label }}</span>
+            </a>
+            {% endfor %}
         </div>
 
-        <div class="toolbar">
-            <input type="search" id="search" class="search-input" placeholder="Search rule ID, site, or hostname…" autocomplete="off">
-            <button type="button" class="btn btn-sm" id="clear-filters">Clear filters</button>
+        <form class="toolbar" method="get" action="/">
+            {% if group != 'all' %}<input type="hidden" name="filter" value="{{ group }}">{% endif %}
+            {% if per_page != default_per_page %}<input type="hidden" name="per_page" value="{{ per_page }}">{% endif %}
+            <input type="search" name="q" value="{{ q }}" class="search-input" placeholder="Search rule ID, site, hostname, or IPv6 range…" autocomplete="off">
+            <button type="submit" class="btn btn-sm">Search</button>
+            <a class="btn btn-sm" href="/">Clear filters</a>
             <label class="refresh-toggle">
                 <input type="checkbox" id="autorefresh"> Auto-refresh (15s)
             </label>
             <button type="button" class="btn btn-sm" onclick="location.reload()">Refresh now</button>
-            <button type="button" class="btn btn-sm" id="export-csv">Export CSV</button>
+            <a class="btn btn-sm" href="{{ csv_url }}">Export CSV</a>
             <a class="btn btn-sm" href="/logs?level=ERROR" target="_blank" rel="noopener">Error log</a>
             <span class="muted" id="meta"></span>
-        </div>
+        </form>
 
         <table>
             <thead>
                 <tr>
                     <th>Rule ID</th>
+                    <th>Added <span class="muted" id="tz-label">(UTC)</span></th>
                     <th>DMM Status</th>
                     <th>SENSE Status</th>
                     <th>Source RSE</th>
@@ -76,10 +70,9 @@
                 {% set dst_site = req.dst_site.name if req.dst_site else '' %}
                 {% set src_rse = req.src_logical_site if req.src_logical_site else src_site %}
                 {% set dst_rse = req.dst_logical_site if req.dst_logical_site else dst_site %}
-                <tr class="rule-row {% if status == 'FAILED' %}row-failed{% endif %}"
-                    data-status="{{ status }}"
-                    data-search="{{ req.rule_id }} {{ src_site }} {{ dst_site }} {{ src_rse }} {{ dst_rse }} {{ req.src_endpoint.hostname if req.src_endpoint else '' }} {{ req.dst_endpoint.hostname if req.dst_endpoint else '' }}">
+                <tr class="rule-row {% if status == 'FAILED' %}row-failed{% endif %}">
                     <td title="{{ req.rule_id }}">{{ req.rule_id }}</td>
+                    <td class="cell-wrap">{% if req.created_at %}<time class="local-time" datetime="{{ req.created_at | iso_utc }}">{{ req.created_at.strftime('%Y-%m-%d %H:%M') }}</time>{% else %}—{% endif %}</td>
                     <td>
                         <span class="status-badge {% if status in ['PROVISIONED', 'FINISHED', 'DELETED'] %}status-good{% elif status in ['FAILED', 'CANCELED', 'REJECTED'] %}status-bad{% else %}status-warn{% endif %}">{{ status }}</span>{% if req.sense_escalation %} <span class="status-badge status-warn" title="Needs admin attention: {{ req.sense_escalation }}">⚠</span>{% endif %}
                     </td>
@@ -102,7 +95,27 @@
                 {% endfor %}
             </tbody>
         </table>
-        <div class="empty-state" id="empty-state" hidden>No rules match the current filter.</div>
+        {% if not data %}<div class="empty-state">No rules match the current filter.</div>{% endif %}
+
+        <div class="pager">
+            <span class="muted">{% if total %}Showing {{ first }}–{{ last }} of {{ total }}{% else %}No rules{% endif %}</span>
+            {% macro step(label, target, enabled) %}{% if enabled %}<a class="btn btn-sm" href="{{ url(page=target) }}">{{ label }}</a>{% else %}<span class="btn btn-sm is-disabled">{{ label }}</span>{% endif %}{% endmacro %}
+            {{ step('« First', 1, page > 1) }}
+            {{ step('‹ Prev', page - 1, page > 1) }}
+            <span class="pager-page">Page {{ page }} of {{ pages }}</span>
+            {{ step('Next ›', page + 1, page < pages) }}
+            {{ step('Last »', pages, page < pages) }}
+            <form method="get" action="/" class="pager-size">
+                {% if group != 'all' %}<input type="hidden" name="filter" value="{{ group }}">{% endif %}
+                {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+                <label>Rows per page
+                    <select name="per_page" onchange="this.form.submit()">
+                        {% for n in per_page_choices %}<option value="{{ n }}"{% if n == per_page %} selected{% endif %}>{{ n }}</option>{% endfor %}
+                    </select>
+                </label>
+                <noscript><button type="submit" class="btn btn-sm">Apply</button></noscript>
+            </form>
+        </div>
     </div>
 
     <footer>
@@ -110,88 +123,25 @@
     </footer>
 
     <script>
-        const GROUPS = {
-            active: ["PROVISIONED"],
-            progress: ["INIT", "ALLOCATED", "RETRY", "STAGED", "DECIDED", "STALE", "MODIFIED"],
-            finished: ["FINISHED", "CANCELED", "DELETED"],
-            failed: ["FAILED", "REJECTED"],
-        };
-
-        // Rules DMM does not manage (no SENSE circuit): listed under Total only.
-        const UNGROUPED = ["NOT_SENSE"];
-
-        function groupOf(status) {
-            if (UNGROUPED.includes(status)) return null;
-            for (const [group, statuses] of Object.entries(GROUPS)) {
-                if (statuses.includes(status)) return group;
-            }
-            return "progress";
-        }
-
-        const rows = Array.from(document.querySelectorAll(".rule-row"));
-        const searchInput = document.getElementById("search");
-        const autoRefresh = document.getElementById("autorefresh");
-        const statCards = Array.from(document.querySelectorAll(".stat-card"));
-        const emptyState = document.getElementById("empty-state");
         const meta = document.getElementById("meta");
+        const autoRefresh = document.getElementById("autorefresh");
 
-        let activeFilter = localStorage.getItem("dmm.filter") || "all";
-        searchInput.value = localStorage.getItem("dmm.search") || "";
-
-        function computeCounts() {
-            const counts = { all: rows.length, active: 0, progress: 0, finished: 0, failed: 0 };
-            rows.forEach(r => {
-                const group = groupOf(r.dataset.status);
-                if (group) counts[group]++;
-            });
-            for (const key of Object.keys(counts)) {
-                document.getElementById("count-" + key).textContent = counts[key];
-            }
-        }
-
-        function applyFilter() {
-            const term = searchInput.value.trim().toLowerCase();
-            let visible = 0;
-            rows.forEach(r => {
-                const matchesGroup = activeFilter === "all" || groupOf(r.dataset.status) === activeFilter;
-                const matchesTerm = !term || r.dataset.search.toLowerCase().includes(term);
-                const show = matchesGroup && matchesTerm;
-                r.hidden = !show;
-                if (show) visible++;
-            });
-            emptyState.hidden = visible > 0;
-            statCards.forEach(c => c.classList.toggle("is-active", c.dataset.filter === activeFilter));
-            localStorage.setItem("dmm.filter", activeFilter);
-            localStorage.setItem("dmm.search", searchInput.value);
-        }
-
-        statCards.forEach(card => card.addEventListener("click", () => {
-            activeFilter = card.dataset.filter;
-            applyFilter();
-        }));
-
-        searchInput.addEventListener("input", applyFilter);
-
-        document.getElementById("clear-filters").addEventListener("click", () => {
-            activeFilter = "all";
-            searchInput.value = "";
-            applyFilter();
-            searchInput.focus();
+        // Stored as UTC; shown in the viewer's own timezone.
+        const stamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+        const full = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "long" });
+        document.querySelectorAll("time.local-time").forEach(el => {
+            const when = new Date(el.getAttribute("datetime"));
+            if (isNaN(when)) return;
+            el.textContent = stamp.format(when);
+            el.title = full.format(when);
         });
-
-        // The rows currently shown, so a filtered view exports as filtered.
-        document.getElementById("export-csv").addEventListener("click", () => {
-            const quote = text => '"' + text.replace(/"/g, '""') + '"';
-            const cells = row => Array.from(row.cells).slice(0, -1).map(c => quote(c.innerText.trim()));
-            const header = document.querySelector("table thead tr");
-            const lines = [cells(header)].concat(rows.filter(r => !r.hidden).map(cells));
-            const blob = new Blob([lines.map(l => l.join(",")).join("\n") + "\n"], { type: "text/csv" });
-            const link = document.createElement("a");
-            link.href = URL.createObjectURL(blob);
-            link.download = "dmm-requests-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".csv";
-            link.click();
-            setTimeout(() => URL.revokeObjectURL(link.href), 0);
-        });
+        const zone = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+            .formatToParts(new Date()).find(part => part.type === "timeZoneName");
+        if (zone) {
+            const label = document.getElementById("tz-label");
+            label.textContent = "(" + zone.value + ")";
+            label.title = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        }
 
         // Auto-refresh, with state persisted so the toggle survives reloads.
         autoRefresh.checked = localStorage.getItem("dmm.autorefresh") === "1";
@@ -210,8 +160,6 @@
             window.location.href = `/details/${ruleId}`;
         }
 
-        computeCounts();
-        applyFilter();
         syncRefresh();
         meta.textContent = "Updated " + new Date().toLocaleTimeString();
     </script>

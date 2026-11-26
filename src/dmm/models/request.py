@@ -1,4 +1,5 @@
-from sqlalchemy import Column, JSON
+from sqlalchemy import Column, JSON, func
+from sqlalchemy.orm import defer, joinedload
 from sqlmodel import Field, Relationship, or_, select
 from typing import Optional, List, ClassVar
 from enum import Enum
@@ -179,6 +180,55 @@ class Request(ModelBase, table=True):
             .limit(limit)
         )
         return list(session.exec(statement).all())
+
+    # JSON blobs no list view shows; fts_jobs alone is most of the table's bytes.
+    LIST_DEFERRED: ClassVar[tuple] = ("fts_jobs", "circuit_path", "path_ports", "path_calendar")
+
+    @classmethod
+    def list_page(cls, session=None, where=(), order_by=(), limit=None, offset=0, defer_also=()):
+        """Requests for a list view, sites and endpoints joined in, unlocked.
+
+        Lazy loading them instead costs a query per distinct site and endpoint.
+        """
+        statement = (
+            select(cls)
+            .options(
+                joinedload(cls.src_site), joinedload(cls.dst_site),
+                joinedload(cls.src_endpoint), joinedload(cls.dst_endpoint),
+                *(defer(getattr(cls, name)) for name in (*cls.LIST_DEFERRED, *defer_also)),
+            )
+            .where(*where)
+            .order_by(*order_by)
+            .offset(offset)
+        )
+        if limit is not None:
+            statement = statement.limit(limit)
+        return list(session.exec(statement).all())
+
+    @classmethod
+    def count(cls, session=None, where=()) -> int:
+        return session.exec(select(func.count()).select_from(cls).where(*where)).one()
+
+    @classmethod
+    def count_by_status(cls, session=None) -> dict:
+        statement = select(cls.transfer_status, func.count()).group_by(cls.transfer_status)
+        return dict(session.exec(statement).all())
+
+    @classmethod
+    def search_filter(cls, term: str):
+        """Case-insensitive substring match on rule id, sites, endpoint hostnames and ranges."""
+        from dmm.models.endpoint import Endpoint
+
+        def has(column):
+            return column.icontains(term, autoescape=True)
+
+        endpoints = select(Endpoint.id).where(or_(has(Endpoint.hostname), has(Endpoint.ip_range)))
+        return or_(
+            has(cls.rule_id),
+            has(cls.src_site_), has(cls.dst_site_),
+            has(cls.src_logical_site), has(cls.dst_logical_site),
+            cls.src_endpoint_.in_(endpoints), cls.dst_endpoint_.in_(endpoints),
+        )
 
     @classmethod
     def get_by_status(cls, statuses: List[str], session=None, use_lock: bool = True):
