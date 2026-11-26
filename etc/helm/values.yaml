@@ -9,6 +9,15 @@ tolerations:
     operator: "Equal"
     effect: "NoSchedule"
 
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: topology.kubernetes.io/region
+              operator: In
+              values: ["us-west"]
+
 postgres:
   enabled: true
   image: postgres:17
@@ -33,6 +42,7 @@ postgres:
     storageClass: ""
   nodeSelector: {}
   tolerations: []
+  affinity: {}
 
 dmm:
   image:

@@ -53,6 +53,10 @@ spec:
         {{- toYaml (.Values.postgres.nodeSelector | default .Values.nodeSelector) | nindent 8 }}
       tolerations:
         {{- toYaml (.Values.postgres.tolerations | default .Values.tolerations) | nindent 8 }}
+      {{- with (.Values.postgres.affinity | default .Values.affinity) }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- if not .Values.postgres.persistence.enabled }}
       volumes:
       - name: data
@@ -62,8 +66,9 @@ spec:
   volumeClaimTemplates:
   - metadata:
       name: data
+      # volumeClaimTemplates are immutable, so no chart version in here.
       labels:
-        {{- include "dmm.postgres.labels" . | nindent 8 }}
+        {{- include "dmm.postgres.selectorLabels" . | nindent 8 }}
     spec:
       accessModes:
       - {{ .Values.postgres.persistence.accessMode }}
