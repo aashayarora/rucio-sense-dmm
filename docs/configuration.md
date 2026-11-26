@@ -198,9 +198,21 @@ DMM reads this section only when it first creates the mesh link for a pair, duri
 T2_US_UCSD_Blackhole=T2_US_UCSD
 ```
 
-Maps a Rucio site name to the physical SENSE site it belongs to. DMM uses the Rucio ("logical") name for one thing only: choosing the SENSE-O subnet pool, `RUCIO_Site_BGP_Subnet_Pool-<logical name>`. Everything else (SENSE site, VLAN ranges, link capacity, FTS stream limits) uses the physical name.
+Maps a Rucio site name to the physical SENSE site it belongs to. DMM uses the Rucio ("logical") name for one thing only: choosing the SENSE-O subnet pool, `RUCIO_Site_BGP_Subnet_Pool-<logical name>` (see [`[subnet-pools]`](#subnet-pools) to use another one). Everything else (SENSE site, VLAN ranges, link capacity, FTS stream limits) uses the physical name.
 
 Names of the form `PhysicalSiteName_ExtName` are resolved without an entry: DMM tries the name itself, then drops trailing `_ExtName` parts until it finds a site it knows (never shorter than three parts, so never just `T2_US`). An entry is needed only when the physical name can't be derived that way. An entry always wins, which also makes it a way to pin a name to itself. The physical site must be one SENSE-O lists (the `/sitename` of a site's metadata service). The site database refresh asks SENSE-O for that list once per run and skips every Rucio site that resolves to none of them.
+
+### `[subnet-pools]`
+
+```ini
+T1_US_FNAL_Disk=T1_US_FNAL
+```
+
+Makes a Rucio site take its endpoint subnets from another site's pool, here `RUCIO_Site_BGP_Subnet_Pool-T1_US_FNAL` instead of `RUCIO_Site_BGP_Subnet_Pool-T1_US_FNAL_Disk`. Use it when SENSE-O has no pool of the Rucio site's own, typically because the RSE is just the physical site's storage. Without an entry the pool is named after the Rucio site, and SENSE-O answering `Pool … not found` fails the request.
+
+Two Rucio sites that share a pool share hosts, so a finished circuit for one can be reused by a rule for the other. Subnets from the pool must still be endpoints of the physical site in its SENSE metadata.
+
+DMM looks the entry up every time it allocates, frees or affiliates an address, so don't change an entry while rules on that site hold endpoints: their addresses would be freed from the wrong pool.
 
 ---
 
