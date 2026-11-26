@@ -56,6 +56,16 @@ def _ports_known(data, ports):
     return bool(path) and bool(ports) and all(uri in ports for uri in path)
 
 
+def _latest_staged(datas):
+    """The request whose SENSE-O calendar is the pair's latest, or None without one."""
+    staged = [d for d in datas if (d.get('calendar') or {}).get('slots')]
+    return max(staged, key=lambda d: d['calendar'].get('at') or 0) if staged else None
+
+
+def _utc(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime('%m-%d %H:%M')
+
+
 def _calendar_reservations(live, total, horizon, ports_known=False):
     """
     The part of an edge's share (total Mbps) the pair's latest SENSE-O calendar
@@ -69,10 +79,9 @@ def _calendar_reservations(live, total, horizon, ports_known=False):
     bound the edge (ports_known) its share stands in for pair_available, so the
     drop comes off the share in full.
     """
-    staged = [d for _, d in live if (d.get('calendar') or {}).get('slots')]
-    if not staged:
+    latest = _latest_staged(d for _, d in live)
+    if latest is None:
         return []
-    latest = max(staged, key=lambda d: (d.get('calendar') or {}).get('at') or 0)
     slots = sorted(latest['calendar']['slots'])
     free_then = slots[0][2]
     pair_available = total if ports_known else (latest.get('pair_available') or free_then)
@@ -126,7 +135,11 @@ def _max_utilization():
 class DeciderDaemon(DaemonBase):
     def __init__(self, frequency, **kwargs):
         super().__init__(frequency, **kwargs)
-        
+        self._splits = {}
+        self._lp = {}
+        self._row_labels = []
+        self._last_decision = None
+
     def process(self, **kwargs):
         self.run_once(**kwargs)
     
@@ -144,7 +157,12 @@ class DeciderDaemon(DaemonBase):
         current = np.array([data['current'] for _, _, data in edges], dtype=float)
         optim_result = self._optimize_bandwidth(A, b, c, edges, current)
 
+        held = {d['rule_id']: d['bandwidth'] for _, _, d in multi_graph.edges(data=True)}
         self._allocate_bandwidth(multi_graph, simple_graph, edges, edge_index, optim_result)
+        try:
+            self._log_decision(multi_graph, simple_graph, edge_index, A, b, optim_result, held)
+        except Exception:
+            logging.exception("Could not log the decision")
         self._reject_unschedulable(multi_graph, session)
 
         self._allocate_new_bandwidth(multi_graph, session)
@@ -350,9 +368,10 @@ class DeciderDaemon(DaemonBase):
         One constraint per port: the edges whose circuits cross it carry no more than
         utilization of its capacity, less what circuits that aren't DMM's hold there
         and the finished reservations crossing it. Everything reserved on the port
-        then stays within utilization of it, whoever holds it.
+        then stays within utilization of it, whoever holds it. Returns the rows,
+        their limits and a (name, derivation) for each.
         """
-        rows, limits, shared = [], [], []
+        rows, limits, labels, shared = [], [], [], []
         for uri, (capacity, foreign) in sorted(ports.items()):
             crossing = [i for i, (_, _, data) in enumerate(edges) if uri in (data.get('path_ports') or ())]
             if not crossing:
@@ -363,6 +382,8 @@ class DeciderDaemon(DaemonBase):
             limit = utilization * capacity - foreign - reserved
             rows.append(row)
             limits.append(limit)
+            labels.append((f"port {uri.split(':', 5)[-1]}", f"{utilization:g} x {capacity:.0f}, less {foreign:.0f} "
+                           f"foreign and {reserved:.0f} finished"))
             if len(crossing) > 1:
                 pairs = ", ".join(f"{edges[i][0]}-{edges[i][1]}" for i in crossing)
                 shared.append(f"{uri.split(':', 5)[-1]} {limit:.0f} Mbps ({pairs})")
@@ -371,7 +392,7 @@ class DeciderDaemon(DaemonBase):
             self._shared_ports = shared
             if shared:
                 logging.info(f"Ports shared by site pairs: {'; '.join(shared)}")
-        return np.array(rows).reshape(len(rows), len(edges)), np.array(limits, dtype=float)
+        return np.array(rows).reshape(len(rows), len(edges)), np.array(limits, dtype=float), labels
 
     def _prepare_optimization_matrices(self, simple_graph, nodes, edges, ports=None) -> tuple:
         """
@@ -406,23 +427,33 @@ class DeciderDaemon(DaemonBase):
         b = np.array([util * simple_graph.nodes[node]['link_capacity_mbps'] for node in nodes], dtype=float)
 
         node_index = {node: i for i, node in enumerate(nodes)}
+        site_fixed = dict.fromkeys(nodes, 0)
         for u, v, data in edges:
             b[node_index[u]] -= data['fixed_bandwidth']
             b[node_index[v]] -= data['fixed_bandwidth']
+            site_fixed[u] += data['fixed_bandwidth']
+            site_fixed[v] += data['fixed_bandwidth']
+        labels = [(f"site {node}", f"{util:g} x {simple_graph.nodes[node]['link_capacity_mbps']:.0f}, "
+                   f"less {site_fixed[node]:.0f} finished") for node in nodes]
 
         # pair_available counts finished reservations too (it adds back everything
         # DMM held on the pair), so they come off both it and the link.
-        bounds, figures = [], []
+        bounds, figures, edge_labels = [], [], []
         for u, v, data in edges:
             data['ports_known'] = _ports_known(data, ports)
+            link = f"{util:g} x link {data['link_capacity']:.0f}"
             if data['ports_known']:
                 bounds.append(util * data['link_capacity'] - data['fixed_bandwidth'])
+                source = f"{link}, every port on its path known"
             elif data.get('pair_available') is not None:
                 bounds.append(min(util * data['link_capacity'], _whole_gbps(data['pair_available']))
                               - data['fixed_bandwidth'])
                 figures.append(f"{u}-{v} {data['pair_available']:.0f} Mbps")
+                source = f"min of {link} and SENSE-O's {data['pair_available']:.0f} for the pair at staging"
             else:
                 bounds.append(min(util * data['link_capacity'] - data['fixed_bandwidth'], data['max_bandwidth']))
+                source = f"min of {link} and the rules' own available {data['max_bandwidth']:.0f}"
+            edge_labels.append((f"pair {u}-{v}", f"{source}, less {data['fixed_bandwidth']:.0f} finished"))
         edge_bounds = np.array(bounds, dtype=float)
         if figures != getattr(self, '_pair_figures', None):
             self._pair_figures = figures
@@ -430,7 +461,8 @@ class DeciderDaemon(DaemonBase):
                 logging.info(f"Pairs held to SENSE-O's figure at staging, a port on their path having "
                              f"no known capacity: {'; '.join(figures)}")
 
-        port_A, port_b = self._port_rows(edges, ports or {}, util)
+        port_A, port_b, port_labels = self._port_rows(edges, ports or {}, util)
+        self._row_labels = labels + port_labels + edge_labels
 
         A = np.vstack([A, port_A, np.eye(n_edges)])
         b = np.concatenate([b, port_b, edge_bounds])
@@ -470,6 +502,7 @@ class DeciderDaemon(DaemonBase):
             raise ValueError("No feasible solution found for the optimization problem.")
 
         optim_result = base_result
+        self._lp = {"floor": 0, "solves": 1, "first": base_result.x}
         if not live.any():
             return optim_result.x
 
@@ -481,11 +514,13 @@ class DeciderDaemon(DaemonBase):
             mid = (lo + hi) / 2
             bounds = floored(mid)
             result = linprog(c, A_ub=A, b_ub=b, bounds=bounds, method='highs')
+            self._lp["solves"] += 1
             if result.success:
                 lo = mid
                 optim_result = result
             else:
                 hi = mid
+        self._lp.update(floor=lo, first=optim_result.x)
 
         if current is None:
             return optim_result.x
@@ -535,6 +570,7 @@ class DeciderDaemon(DaemonBase):
         split in proportion to priority.
         """
         least_waste = config_get("decider", "split", default="least_waste") == "least_waste"
+        self._splits = {}
         live_by_edge = {}
         for u, v, key, data in multi_graph.edges(keys=True, data=True):
             if not data.get('fixed'):
@@ -543,12 +579,17 @@ class DeciderDaemon(DaemonBase):
             total_priority = simple_graph[u][v]['priority']
             if total_priority <= 0:
                 logging.warning(f"Total priority is 0 for edge {u}->{v}, setting bandwidth to 0")
+                self._splits[(u, v)] = {"mode": "none", "why": "total priority is 0"}
                 for key, _ in live:
                     multi_graph[u][v][key]['bandwidth'] = 0
                 continue
             total = bandwidths[edge_index[(u, v)]]
             ports_known = simple_graph[u][v].get('ports_known', False)
-            schedule = self._schedule_edge(u, v, live, total, ports_known) if least_waste else None
+            if least_waste:
+                schedule = self._schedule_edge(u, v, live, total, ports_known)
+            else:
+                schedule = None
+                self._splits[(u, v)] = {"mode": "priority", "why": "[decider] split is priority"}
             for key, data in live:
                 if schedule is None:
                     bandwidth = total * (data['priority'] / total_priority)
@@ -558,6 +599,7 @@ class DeciderDaemon(DaemonBase):
                     multi_graph[u][v][key]['bandwidth'] = 0
                     multi_graph[u][v][key]['rejected'] = schedule[1][key]
                     continue
+                multi_graph[u][v][key]['share_mbps'] = bandwidth
                 multi_graph[u][v][key]['bandwidth'] = _whole_gbps_share(bandwidth)
 
     def _schedule_edge(self, u, v, live, total, ports_known=False):
@@ -574,11 +616,13 @@ class DeciderDaemon(DaemonBase):
         priority over the least the pair will have within the horizon.
         """
         if total <= 0:
+            self._splits[(u, v)] = {"mode": "priority", "why": "the pair's share is 0"}
             return None
         hours = calendar_hours()
         horizon = hours * 3600 // _TICK_S
         reservations = _calendar_reservations(live, total, horizon, ports_known)
         lowest = total - max((h for _, _, h in reservations), default=0)
+        note = self._splits[(u, v)] = {"reservations": reservations, "lowest": lowest, "hours": hours}
         if lowest >= total:
             fallback = None
         elif lowest > 0:
@@ -587,29 +631,134 @@ class DeciderDaemon(DaemonBase):
         else:
             logging.warning(f"{u}-{v} is reserved by others in full within {hours} h, splitting it by priority")
             fallback = None
-        if len(live) > MAX_RULES or any(d.get('size_mbit') is None for _, d in live):
+
+        def fall_back(why):
+            note.update(mode="priority" if fallback is None else "lowest", why=why)
             return fallback
+
+        if len(live) > MAX_RULES:
+            return fall_back(f"{len(live)} rules, more than the scheduler takes ({MAX_RULES})")
+        unsized = [d['rule_id'] for _, d in live if d.get('size_mbit') is None]
+        if unsized:
+            return fall_back(f"no remaining size for {', '.join(unsized)}")
         rules = [(d['size_mbit'] / _TICK_S, max(d['priority'] or 0, 1)) for _, d in live]
         keep = [i for i, (_, d) in enumerate(live) if d.get('committed')]
         try:
             allocations, dropped = final_allocation(reservations, (total, horizon), rules, keep=keep)
         except Exception as e:
             logging.warning(f"Could not schedule {u}-{v}, splitting it by priority: {e}")
-            return fallback
+            return fall_back(f"the scheduler failed: {e}")
         placed = {rid - 1 for *_, rid in allocations}
         if (not _plan_fits(allocations, reservations, total) or any(i in keep for i in dropped)
                 or placed | set(dropped) != set(range(len(live)))):
             logging.warning(f"The schedule for {u}-{v} overlaps a reservation or drops a running circuit, "
                             f"splitting it by priority within {lowest:.0f} Mbps")
-            return fallback
+            return fall_back("the plan overlaps a reservation or drops a running circuit")
         shares = {live[rid - 1][0]: y2 - y1 for _, _, y1, y2, rid in allocations}
-        for x1, x2, y1, y2, rid in allocations:
-            logging.debug(f"Schedule {u}-{v}: {live[rid - 1][1]['rule_id']} {y2 - y1:.0f} Mbps, "
-                          f"done in {x2 * _TICK_S / 3600:.1f} h")
+        note.update(mode="least_waste", plan={live[rid - 1][0]: (x1, x2, y1, y2)
+                                              for x1, x2, y1, y2, rid in allocations})
         why = {live[i][0]: (f"Can't move its remaining {live[i][1]['size_mbit'] / 8e6:.2f} TB within {hours} h "
                             f"in the {total / 1000:.0f} Gbps {u}-{v} has for DMM's rules")
                for i in dropped}
         return shares, why
+
+    def _log_decision(self, multi_graph, simple_graph, edge_index, A, b, x, held) -> None:
+        """
+        What the decider saw and decided, one "Decision:" line each: every limit the
+        LP had and how much of it the result uses, each pair's share and the limits
+        that bound it, the pair's latest SENSE-O calendar, and how the share was
+        split between its rules. held is {rule_id: Mbps} before this run.
+
+        At INFO when a limit, a share, a split or a calendar changed since the last
+        run (limits and shares to whole Gbps), at DEBUG otherwise.
+        """
+        pairs = {}
+        for u, v, key, data in multi_graph.edges(keys=True, data=True):
+            pairs.setdefault((u, v), []).append((key, data))
+        calendars = {pair: _latest_staged(d for _, d in group) for pair, group in pairs.items()}
+        fingerprint = (
+            tuple(np.round(b / 1000).tolist()), tuple(np.round(x / 1000).tolist()),
+            frozenset((d['rule_id'], d.get('bandwidth'), bool(d.get('rejected')))
+                      for group in pairs.values() for _, d in group),
+            frozenset((pair, s.get('mode')) for pair, s in self._splits.items()),
+            frozenset((pair, d['calendar'].get('at') if d else None) for pair, d in calendars.items()),
+        )
+        level = logging.INFO if fingerprint != self._last_decision else logging.DEBUG
+        self._last_decision = fingerprint
+        if not logging.getLogger().isEnabledFor(level):
+            return
+
+        def mbps(value):
+            return "nothing" if value is None or np.isnan(value) else f"{value:.0f}"
+
+        def hours(ticks):
+            return f"+{ticks * _TICK_S / 3600:.1f} h"
+
+        floor, used, first = self._lp.get("floor", 0), A @ x, self._lp.get("first")
+        binding = b - used < _PRECISION_MBPS
+        lines = [f"LP over {len(pairs)} site pair(s): every live pair raised to the highest common floor, "
+                 f"{floor:.0f} Mbps after {self._lp.get('solves', 0)} solves, then the most priority x Mbps, "
+                 f"then the closest to what the pairs hold now"]
+        for (name, derivation), limit, use, bind in zip(self._row_labels, b, used, binding):
+            lines.append(f"  limit {name} {limit:.0f} ({derivation}), uses {use:.0f}{', BINDING' if bind else ''}")
+
+        for (u, v), group in pairs.items():
+            i, edge = edge_index[(u, v)], simple_graph[u][v]
+            live = [(k, d) for k, d in group if not d.get('fixed')]
+            line = (f"pair {u}-{v}: priority {edge['priority']} over {len(live)} live rule(s), "
+                    f"holds {mbps(edge['current'])} now -> LP {x[i]:.0f} Mbps")
+            if live and abs(x[i] - floor) < _PRECISION_MBPS:
+                line += ", at the floor"
+            if first is not None and abs(first[i] - x[i]) >= _PRECISION_MBPS:
+                line += f" (first solution {first[i]:.0f}, moved toward what the pairs hold now)"
+            bound_by = [name for (name, _), row, bind in zip(self._row_labels, A, binding) if bind and row[i]]
+            if bound_by:
+                line += f"; bound by {', '.join(bound_by)}"
+            lines.append(line)
+            for _, d in group:
+                if d.get('fixed'):
+                    lines.append(f"  finished rule {d['rule_id']} keeps {mbps(d['fixed_bandwidth'])} Mbps for a takeover")
+
+            latest = calendars[(u, v)]
+            if latest is None:
+                lines.append("  no SENSE-O calendar for the pair")
+            else:
+                cal = latest['calendar']
+                slots = "; ".join(f"{_utc(s)}-{_utc(e)} {free:.0f}" for s, e, free in sorted(cal['slots']))
+                at = _utc(cal['at']) if cal.get('at') else "?"
+                lines.append(f"  calendar from staging {latest['rule_id']} at {at} UTC, pair_available "
+                             f"{mbps(latest.get('pair_available'))} Mbps, free (UTC): {slots}")
+
+            split = self._splits.get((u, v))
+            if split is None:
+                continue
+            others = "; ".join(f"{h:.0f} {hours(a)} to {hours(b_)}" for a, b_, h in split.get('reservations') or [])
+            how = {
+                "least_waste": f"least_waste over {split.get('hours')} h within {x[i]:.0f}",
+                "lowest": f"priority within {mbps(split.get('lowest'))}, the least it has within {split.get('hours')} h",
+                "priority": f"priority within {x[i]:.0f}",
+            }.get(split['mode'], "nothing")
+            line = f"  split by {how}" + (f": {split['why']}" if split.get('why') else "")
+            if others:
+                line += f"; others will hold {others} of the share"
+            lines.append(line)
+            plan = split.get('plan') or {}
+            for key, d in live:
+                size = "size unknown" if d.get('size_mbit') is None else f"{d['size_mbit'] / 8e6:.2f} TB left"
+                state = "circuit up or coming up" if d.get('committed') else "no circuit yet"
+                line = (f"    rule {d['rule_id']}: priority {d['priority']}, {size}, {state}, "
+                        f"held {mbps(held.get(d['rule_id']))} -> ")
+                if d.get('rejected'):
+                    lines.append(line + f"rejected: {d['rejected']}")
+                    continue
+                line += f"{d['bandwidth']:.0f} Mbps ({d.get('share_mbps', 0):.0f} before whole Gbps)"
+                if key in plan:
+                    x1, x2, y1, y2 = plan[key]
+                    line += f", scheduled {hours(x1)} to {hours(x2)} at {y1:.0f}-{y2:.0f}"
+                lines.append(line)
+
+        for line in lines:
+            logging.log(level, f"Decision: {line}")
 
     def _reject_unschedulable(self, multi_graph, session) -> None:
         """Reject the requests the schedule dropped; none of them has a circuit up yet."""

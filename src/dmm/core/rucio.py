@@ -20,12 +20,16 @@ class RucioConnection:
     `check` is RucioHeartbeatDaemon's probe. Daemons that need Rucio read
     `reachable` and wait while it is False, rather than each finding the outage
     for itself with the shared daemon lock held through every timeout.
+
+    Each thread gets a Client of its own: daemons on different locks call Rucio
+    at the same time, and a Client is not safe to share between threads.
     """
 
     def __init__(self, probe_timeout=30, factory=Client):
         self._factory = factory
         self._probe_timeout = probe_timeout
-        self._client = None
+        self._local = threading.local()
+        self._generation = 0
         self._probe = None
         self._lock = threading.Lock()
         self.reachable = True
@@ -35,14 +39,16 @@ class RucioConnection:
     def __getattr__(self, name):
         # Only reached for names this class does not define, i.e. the Client's
         # own methods. Private names are refused so that a half-built instance
-        # cannot recurse looking for _client.
+        # cannot recurse looking for _local.
         if name.startswith("_"):
             raise AttributeError(name)
+        local = self._local
         with self._lock:
-            if self._client is None:
-                self._client = self._factory()
-            client = self._client
-        return getattr(client, name)
+            generation = self._generation
+        if getattr(local, "generation", None) != generation:
+            local.client = self._factory()
+            local.generation = generation
+        return getattr(local.client, name)
 
     def check(self):
         """
@@ -77,7 +83,7 @@ class RucioConnection:
             with self._lock:
                 # Rebuilt on next use the way it is at startup, so nothing from
                 # before the outage, connection or token, is carried over.
-                self._client = None
+                self._generation += 1
         self.reachable = True
         self.last_error = None
         self.unreachable_since = None
