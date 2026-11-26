@@ -9,6 +9,7 @@ from dmm.db.session import databased
 
 from dmm.core.config import config_get, config_get_int
 from dmm.core.sitemap import resolve_physical_site
+from dmm.core.fts import stream_adjustment_enabled
 from dmm.core.rucio import (
     list_replication_rules,
     get_rule_size,
@@ -101,7 +102,7 @@ class RucioInitDaemon(DaemonBase):
             raise ValueError(f"Destination site '{dst_logical_site}' does not resolve to a known physical site for rule {rule_id}")
 
         priority = rule_info['priority']
-        fts_streams_desired = config_get_int("fts", "default_num_streams", default=20)
+        fts_streams_desired = config_get_int("fts", "default_num_streams", default=20) if stream_adjustment_enabled() else None
         rule_size = get_rule_size(client, rule_info['scope'], rule_info['name'])
 
         request_kwargs = {

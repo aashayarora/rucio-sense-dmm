@@ -3,7 +3,12 @@ import json
 import requests
 import urllib
 
-from dmm.core.config import config_get
+from dmm.core.config import config_get, config_get_bool
+
+
+def stream_adjustment_enabled():
+    return config_get_bool("fts", "enabled", default=False)
+
 
 class FTSClient:
     def __init__(self):

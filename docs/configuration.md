@@ -34,7 +34,7 @@ DMM can't run without these:
 |---|---|---|
 | `[dmm]` | `port` | the port the web frontend and API listen on |
 | `[sense]` | `profile_uuid` | the SENSE-O service profile every circuit is staged from |
-| `[fts]` | `fts_host`, `cert`, `key` | FTS endpoint and client certificate, for setting per-link stream limits |
+| `[fts]` | `fts_host`, `cert`, `key` | FTS endpoint and client certificate, for following FTS jobs and setting per-link stream limits |
 
 Everything else has a default.
 
@@ -144,6 +144,7 @@ This section isn't in the sample. Every key has a default.
 | `fts_host` | required | FTS REST endpoint, e.g. `https://fts3-pilot.cern.ch:8446`. |
 | `cert` | required | Client certificate for FTS. |
 | `key` | required | Its private key. |
+| `enabled` | `false` | Whether DMM sets per-link stream limits in FTS. Off by default, because FTS 4's optimizer picks the streams itself. While it is off, DMM doesn't run the FTS modifier, ignores `default_num_streams` and `[fts-streams]`, and refuses `update_fts_limit`. FTS job monitoring doesn't depend on it, and still uses `fts_host`, `cert` and `key`. |
 | `default_num_streams` | `20` | Stream limit for a site pair that has no entry in `[fts-streams]`. |
 | `max_delete_retries` | `3` | Attempts at removing a finished request's link/SE limits from FTS. After that DMM stops trying and leaves them in place, which does no harm. |
 
@@ -165,7 +166,7 @@ Seconds between runs of each group of daemons.
 | `rucio` | `60` | Rucio initializer, modifier, finisher |
 | `dmm` | `60` | allocator, decider |
 | `sense` | `60` | SENSE handler, stager, provisioner, modifier, canceller, deleter |
-| `fts` | `60` | FTS stream-limit modifier |
+| `fts` | `60` | FTS stream-limit modifier. Runs only when `[fts] enabled=true`. |
 | `monit` | `60` | circuit health monitor, FTS job monitor |
 | `db` | `7200` | site database refresh (sites, endpoints, mesh links from SENSE) |
 | `rucio_heartbeat` | `60` | Rucio reachability probe. Must be greater than 0. |
@@ -180,7 +181,7 @@ The next three sections have no fixed keys: each key is a site name or a pair of
 T2_US_SDSC-T2_US_Caltech=400
 ```
 
-FTS stream limit for traffic between two sites, keyed `SRC-DST` by physical site name. If `SRC-DST` is missing, DMM tries `DST-SRC`, then falls back to `[fts] default_num_streams`. A pair's limit is shared among its active rules.
+FTS stream limit for traffic between two sites, keyed `SRC-DST` by physical site name. If `SRC-DST` is missing, DMM tries `DST-SRC`, then falls back to `[fts] default_num_streams`. A pair's limit is shared among its active rules. Used only when `[fts] enabled=true`.
 
 ### `[vlan-ranges]`
 

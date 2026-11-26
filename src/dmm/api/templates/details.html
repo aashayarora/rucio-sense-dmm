@@ -192,7 +192,7 @@
                     <dt>Allocated</dt><dd>{{ rate(data.allocated_bandwidth_mbps) }}{% if data.previous_bandwidth_mbps is not none and data.previous_bandwidth_mbps != data.allocated_bandwidth_mbps %} <span class="muted">was {{ rate(data.previous_bandwidth_mbps) }}</span>{% endif %}</dd>
                     <dt>Measured</dt><dd>{{ rate(data.prometheus_throughput) }}</dd>
                     <dt>Carried</dt><dd>{{ bytes(data.prometheus_bytes) }}</dd>
-                    <dt>FTS streams</dt><dd>{{ data.fts_streams_current if data.fts_streams_current is not none else '—' }}{% if data.fts_streams_desired is not none and data.fts_streams_desired != data.fts_streams_current %} <span class="muted">target {{ data.fts_streams_desired }}</span>{% endif %}</dd>
+                    <dt>FTS streams</dt><dd>{% if not fts_enabled and not data.fts_streams_current %}<span class="muted">set by FTS optimizer</span>{% else %}{{ data.fts_streams_current if data.fts_streams_current is not none else '—' }}{% if data.fts_streams_desired is not none and data.fts_streams_desired != data.fts_streams_current %} <span class="muted">target {{ data.fts_streams_desired }}</span>{% endif %}{% endif %}</dd>
                 </dl>
             </article>
 
@@ -231,7 +231,7 @@
             {% else %}
             <div class="actions">
                 <button type="button" class="btn" data-action="mark_finished">Finish &amp; release circuit</button>
-                <button type="button" class="btn" data-action="update_fts_limit">Set FTS streams&hellip;</button>
+                {% if fts_enabled %}<button type="button" class="btn" data-action="update_fts_limit">Set FTS streams&hellip;</button>{% endif %}
                 <span class="actions-sep" aria-hidden="true"></span>
                 <button type="button" class="btn btn-danger" data-action="reinitialize_sense">Rebuild circuit</button>
                 <button type="button" class="btn btn-danger" data-action="reinitialize_request">Reallocate &amp; rebuild circuit</button>

@@ -26,6 +26,7 @@ from dmm.core.sense import (
     rtmon_deployment,
 )
 from dmm.core.allocation import affiliate_endpoints
+from dmm.core.fts import stream_adjustment_enabled
 from dmm.core.utils import release_endpoints_and_addresses
 
 class SENSEHandlerDaemon(DaemonBase):
@@ -79,6 +80,8 @@ class SENSEHandlerDaemon(DaemonBase):
         return pair_stream if pair_stream is not None else default_streams
 
     def _rebalance_fts_streams(self, session) -> None:
+        if not stream_adjustment_enabled():
+            return
         active_reqs = Request.get_by_status(
             statuses=[RequestStatus.PROVISIONED],
             session=session,

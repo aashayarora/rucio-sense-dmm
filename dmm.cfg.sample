@@ -42,6 +42,7 @@ user=
 password=
 
 [fts]
+enabled=true
 fts_host=https://fts3-pilot.cern.ch:8446
 cert=/opt/certs/cert.pem
 key=/opt/certs/key.pem

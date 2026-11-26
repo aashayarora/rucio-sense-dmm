@@ -26,7 +26,7 @@ class FTSModifierDaemon(DaemonBase):
                 action(req, session)
 
     def _modify_request(self, req, session):
-        if req.fts_streams_current != req.fts_streams_desired:
+        if req.fts_streams_desired is not None and req.fts_streams_current != req.fts_streams_desired:
             if not req.src_endpoint or not req.dst_endpoint:
                 logging.warning(
                     f"Skipping FTS update for request {req.rule_id}: missing source or destination endpoint"

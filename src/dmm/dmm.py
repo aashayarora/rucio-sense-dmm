@@ -11,6 +11,7 @@ from dmm.core.rucio import RucioConnection
 from dmm import follow_log_file_in_child
 from dmm.db.session import get_engine
 from dmm.core.health import reset_heartbeats
+from dmm.core.fts import stream_adjustment_enabled
 from dmm.api.frontend import auth_enabled
 from dmm.api.auth import login_settings
 
@@ -121,7 +122,6 @@ class DMM:
 
         monit = MonitDaemon(frequency=self.monit_frequency)
         fts_monit = FTSMonitorDaemon(frequency=self.monit_frequency, kwargs={"client": self.rucio_client})
-        fts = FTSModifierDaemon(frequency=self.fts_frequency)
         
         rucio_init = RucioInitDaemon(frequency=self.rucio_frequency, kwargs={"client": self.rucio_client})
         rucio_modifier = RucioModifierDaemon(frequency=self.rucio_frequency, kwargs={"client": self.rucio_client})
@@ -135,11 +135,15 @@ class DMM:
         deleter = SENSEDeleterDaemon(frequency=self.sense_frequency)
 
         daemons = [
-            sitedb, fts, allocator, decider, monit, fts_monit,
+            sitedb, allocator, decider, monit, fts_monit,
             rucio_init, rucio_modifier, rucio_finisher,
             sense_updater, stager, provision, sense_modifier,
             canceller, deleter
         ]
+        if stream_adjustment_enabled():
+            daemons.append(FTSModifierDaemon(frequency=self.fts_frequency))
+        else:
+            logging.info("FTS stream adjustment is off ([fts] enabled=false): FTS's optimizer sets the streams")
 
         intake = () if config_get("db", "db_type", default="postgresql") == "sqlite" else (rucio_init, allocator)
 

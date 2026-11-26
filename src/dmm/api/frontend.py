@@ -33,6 +33,7 @@ from dmm.core.allocation import refresh_all_sites
 from dmm.core.sense_triage import RECOMMENDATIONS
 from dmm.core.health import health_report
 from dmm.api.serializers import _iso, mesh_to_dict, request_to_dict, site_to_dict
+from dmm.core.fts import stream_adjustment_enabled
 from dmm.core.sense import cancel_link, delete_instance
 from dmm.core.utils import release_endpoints_and_addresses
 
@@ -725,6 +726,7 @@ def open_rule_details(request: Request, rule_id: str, session=None):
                 "data": req,
                 "token_only": _token_only(),
                 "utilization": _utilization(req) if req else None,
+                "fts_enabled": stream_adjustment_enabled(),
             },
         )
     except Exception as e:
@@ -902,6 +904,8 @@ async def mark_finished(request: Request, authorization: Optional[str] = Header(
 @databased
 async def update_fts_limit(request: Request, authorization: Optional[str] = Header(None), session=None):
     _require_token(request, authorization)
+    if not stream_adjustment_enabled():
+        raise HTTPException(status_code=409, detail="FTS stream adjustment is disabled ([fts] enabled=false); FTS's optimizer sets the streams")
     try:
         data = await _parse_json_or_400(request)
         rule_id = _require_rule_id(data)
