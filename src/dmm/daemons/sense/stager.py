@@ -10,6 +10,8 @@ from dmm.core.config import config_get
 from dmm.core.sense import (
     stage_link, parse_staging_response, parse_circuit_ports, parse_path_calendar, delete_instance,
 )
+# parse_staging_response now returns only sense_uuid; src_uri/dst_uri are resolved
+# during provisioning via parse_provision_uris (see provisioner.py).
 from dmm.core.path_ports import refresh_path_ports
 from dmm.core.recovery import BLOCKED_BY_DMM, dmm_circuit_on_path
 from dmm.core.utils import release_endpoints_and_addresses
@@ -56,11 +58,7 @@ class SENSEStagerDaemon(DaemonBase):
                     logging.error(f"Staging returned empty response for {req.rule_id}")
                     continue
                     
-                sense_uuid, src_uri, dst_uri = parse_staging_response(
-                    response,
-                    src_ip_range=req.src_endpoint.ip_range,
-                    dst_ip_range=req.dst_endpoint.ip_range,
-                )
+                sense_uuid = parse_staging_response(response)
 
                 if not sense_uuid:
                     raise ValueError("No service_uuid in response")
@@ -69,7 +67,6 @@ class SENSEStagerDaemon(DaemonBase):
                 calendar = parse_path_calendar(response)
                 if not calendar:
                     raise ValueError("Missing path calendar in staging response")
-                req.set_sense_uris(src_uri, dst_uri, session=session)
                 req.set_available_bandwidth(calendar["slots"][0][2], session=session)
                 req.set_path_calendar(calendar, session=session)
                 ports = parse_circuit_ports(response)
