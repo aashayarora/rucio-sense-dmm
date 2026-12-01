@@ -260,14 +260,6 @@ def stage_link(profile_uuid, src_site, dst_site, src_ip_range, dst_ip_range, vla
                         {"data.connections[0].terminals[0].vlan_tag": vlan_range},
                         {"data.connections[0].terminals[1].vlan_tag": vlan_range}
                     ]
-                }, 
-                {
-                    "ask": "extract-result-values",
-                    "options": [
-                        {
-                            "sparql": "SELECT DISTINCT ?ipv6_subnet_uri ?ipv6_subnet WHERE {?route mrs:routeFrom ?ipv6_subnet_uri. ?ipv6_subnet_uri mrs:type 'ipv6-prefix-list'. ?ipv6_subnet_uri mrs:value ?ipv6_subnet}"
-                        }
-                    ]
                 },
                 {
                     "ask": "path-bandwidth-calendar",
@@ -340,41 +332,24 @@ def archive_instance(sense_uuid):
     return workflow_api.instance_archive()
 
 
-def parse_staging_response(response, src_ip_range=None, dst_ip_range=None):
+def parse_staging_response(response):
     """
-    Parse the response from stage_link to extract relevant information.
+    Parse the response from stage_link to extract the SENSE instance UUID.
 
     Args:
         response: Response dict from stage_link
-        src_ip_range: Known source IPv6 prefix (used to match URIs to correct endpoints)
-        dst_ip_range: Known destination IPv6 prefix (used to match URIs to correct endpoints)
 
     Returns:
-        Tuple of (sense_uuid, src_uri, dst_uri)
+        sense_uuid string
     """
     if not isinstance(response, dict):
         raise ValueError(f"Invalid staging response type: {type(response)}")
 
     sense_uuid = response.get("service_uuid")
-    queries = response.get("queries")
     if not sense_uuid:
         raise ValueError("Missing service_uuid in staging response")
-    if not isinstance(queries, list):
-        raise ValueError("Staging response has incomplete queries payload")
 
-    extract_results = []
-    for query in queries:
-        if isinstance(query, dict) and (query.get("asked") or query.get("ask")) == "extract-result-values":
-            extract_results = query.get("results") or []
-            break
-    if len(extract_results) < 2:
-        raise ValueError("Missing endpoint extraction results in staging response")
-
-    src_uri, dst_uri = _match_uris_to_endpoints(extract_results, src_ip_range, dst_ip_range)
-    if not src_uri or not dst_uri:
-        raise ValueError("Missing source or destination IPv6 subnet URI in staging response")
-
-    return sense_uuid, src_uri, dst_uri
+    return sense_uuid
 
 def _match_uris_to_endpoints(extract_results, src_ip_range, dst_ip_range):
     """
@@ -416,6 +391,47 @@ def _match_uris_to_endpoints(extract_results, src_ip_range, dst_ip_range):
     src_uri = (extract_results[0] or {}).get("ipv6_subnet_uri")
     dst_uri = (extract_results[1] or {}).get("ipv6_subnet_uri")
     return src_uri, dst_uri
+
+
+def parse_provision_uris(response, src_ip_range=None, dst_ip_range=None):
+    """
+    Parse src_uri and dst_uri from a provision_link response.
+
+    extract-result-values is now asked during provisioning (not staging) so that
+    the staging intent contains no bandwidth query alongside it.  Without that
+    separation, InstanceNegotiator.skipSiteL3ForBandwidthQuery sets assign_ip=false
+    on every terminal, MCE_SiteL3Routing is skipped, and the ipv6-prefix-list
+    triples the SPARQL needs are absent from the response model (HTTP 500).
+
+    Args:
+        response: Response dict from provision_link
+        src_ip_range: Known source IPv6 prefix (used to match URIs to correct endpoints)
+        dst_ip_range: Known destination IPv6 prefix (used to match URIs to correct endpoints)
+
+    Returns:
+        Tuple of (src_uri, dst_uri)
+
+    Raises:
+        ValueError: If the extract-result-values results are missing or incomplete.
+    """
+    if not isinstance(response, dict):
+        raise ValueError(f"Invalid provision response type: {type(response)}")
+
+    extract_results = []
+    for query in (response.get("queries") or []):
+        if isinstance(query, dict) and (query.get("asked") or query.get("ask")) == "extract-result-values":
+            extract_results = query.get("results") or []
+            break
+
+    if len(extract_results) < 2:
+        raise ValueError("Missing endpoint extraction results in provision response")
+
+    src_uri, dst_uri = _match_uris_to_endpoints(extract_results, src_ip_range, dst_ip_range)
+    if not src_uri or not dst_uri:
+        raise ValueError("Missing source or destination IPv6 subnet URI in provision response")
+
+    return src_uri, dst_uri
+
 
 # A circuit's port on a switch, in the model delta SENSE-O returns when it compiles:
 #   urn:ogf:network:<domain>:<switch>:<port>:conn+<uuid>:...:vlanport+<tag>
@@ -572,6 +588,14 @@ def provision_link(sense_uuid, profile_uuid, bandwidth_mbps, src_site, dst_site,
                         {"data.connections[0].terminals[1].ipv6_prefix_list": dst_ip_range},
                         {"data.connections[0].terminals[0].vlan_tag": vlan_range},
                         {"data.connections[0].terminals[1].vlan_tag": vlan_range}
+                    ]
+                },
+                {
+                    "ask": "extract-result-values",
+                    "options": [
+                        {
+                            "sparql": "SELECT DISTINCT ?ipv6_subnet_uri ?ipv6_subnet WHERE {?route mrs:routeFrom ?ipv6_subnet_uri. ?ipv6_subnet_uri mrs:type 'ipv6-prefix-list'. ?ipv6_subnet_uri mrs:value ?ipv6_subnet}"
+                        }
                     ]
                 }
             ],

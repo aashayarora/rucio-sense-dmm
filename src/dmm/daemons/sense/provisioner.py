@@ -13,6 +13,7 @@ from dmm.core.config import config_get
 from dmm.core.utils import is_sync_timeout
 from dmm.core.sense import (
     provision_link,
+    parse_provision_uris,
     parse_circuit_vlans,
     parse_circuit_ports,
     is_create_ready,
@@ -106,6 +107,21 @@ class SENSEProvisionerDaemon(DaemonBase):
                     vlan_range=vlan_range,
                     rule_id=req.rule_id
                 )
+                # Resolve endpoint subnet URIs from the provision response.
+                # extract-result-values is asked here (not at staging) so that the
+                # staging intent never mixes a bandwidth query with it — which would
+                # trigger InstanceNegotiator.skipSiteL3ForBandwidthQuery, suppress
+                # MCE_SiteL3Routing, and return a model with no ipv6-prefix-list
+                # triples for the SPARQL to match (HTTP 500).
+                try:
+                    src_uri, dst_uri = parse_provision_uris(
+                        response,
+                        src_ip_range=req.src_endpoint.ip_range,
+                        dst_ip_range=req.dst_endpoint.ip_range,
+                    )
+                    req.set_sense_uris(src_uri, dst_uri, session=session)
+                except ValueError as e:
+                    raise ValueError(f"URI extraction failed for {req.rule_id}: {e}") from e
                 # Always overwrite: a VLAN left over from an earlier circuit on this
                 # request would have monitoring read someone else's traffic.
                 src_vlan, dst_vlan = parse_circuit_vlans(
