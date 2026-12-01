@@ -345,6 +345,16 @@ class SENSEHandlerDaemon(DaemonBase):
                             f"Request {req.rule_id} has no source/destination site, cannot affiliate endpoints"
                         )
                         continue
+                    if not req.sense_src_uri or not req.sense_dst_uri:
+                        # URIs are populated by the provisioner after provision_link() returns.
+                        # The circuit is in an affiliated state (e.g. CREATE - COMPILED) but the
+                        # provisioner has not yet run, so skip and retry next cycle.
+                        logging.debug(
+                            f"Request {req.rule_id} URIs not yet set "
+                            f"(src={req.sense_src_uri}, dst={req.sense_dst_uri}), "
+                            f"skipping affiliate until provisioner populates them"
+                        )
+                        continue
                     logging.info(f"Request {req.rule_id} is not affiliated with SENSE instance {req.sense_uuid}, affiliating now.")
                     try:
                         affiliate_endpoints(
