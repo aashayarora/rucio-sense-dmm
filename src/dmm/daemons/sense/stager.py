@@ -56,7 +56,7 @@ class SENSEStagerDaemon(DaemonBase):
                     logging.error(f"Staging returned empty response for {req.rule_id}")
                     continue
                     
-                sense_uuid, bandwidth_mbps, src_uri, dst_uri = parse_staging_response(
+                sense_uuid, src_uri, dst_uri = parse_staging_response(
                     response,
                     src_ip_range=req.src_endpoint.ip_range,
                     dst_ip_range=req.dst_endpoint.ip_range,
@@ -65,22 +65,13 @@ class SENSEStagerDaemon(DaemonBase):
                 if not sense_uuid:
                     raise ValueError("No service_uuid in response")
 
-                link_cap = Mesh.get_link_capacity(req.src_site, req.dst_site, session=session)
-                if link_cap is not None:
-                    if bandwidth_mbps > link_cap:
-                        logging.warning(
-                            f"SENSE reported {bandwidth_mbps:.0f} Mbps available for {req.rule_id}, "
-                            f"but mesh link capacity is {link_cap} Mbps — capping to link capacity. "
-                            "This may indicate SENSE returned total capacity instead of available capacity."
-                        )
-                        bandwidth_mbps = link_cap
-
                 req.set_sense_uuid(sense_uuid, session=session)
-                req.set_sense_uris(src_uri, dst_uri, session=session)
-                req.set_available_bandwidth(bandwidth_mbps, session=session)
                 calendar = parse_path_calendar(response)
-                if calendar:
-                    req.set_path_calendar(calendar, session=session)
+                if not calendar:
+                    raise ValueError("Missing path calendar in staging response")
+                req.set_sense_uris(src_uri, dst_uri, session=session)
+                req.set_available_bandwidth(calendar["slots"][0][2], session=session)
+                req.set_path_calendar(calendar, session=session)
                 ports = parse_circuit_ports(response)
                 if ports:
                     req.set_path_ports(ports, session=session)

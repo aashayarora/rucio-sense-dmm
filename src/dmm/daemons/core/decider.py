@@ -39,9 +39,9 @@ def _whole_gbps_share(bandwidth):
 
 
 def _calendar_now(req):
-    """SENSE-O's figure for the path when req was staged: its calendar's first slot, or the window's minimum."""
+    """SENSE-O's figure for the path when req was staged: its calendar's first slot."""
     slots = (req.path_calendar or {}).get("slots")
-    return sorted(slots)[0][2] if slots else req.available_bandwidth_mbps
+    return sorted(slots)[0][2] if slots else None
 
 
 def _staged_at(req):
@@ -230,10 +230,10 @@ class DeciderDaemon(DaemonBase):
         """
         For each request staged since the last run, record what SENSE-O has free for
         DMM on its site pair: what its staging found free now (the calendar's first
-        slot; the window's minimum without a calendar) plus what DMM's circuits on
-        the pair hold. Later changes in the calendar are the schedule's to handle.
-        Each figure is stamped with its staging, so an edge takes the latest
-        staging's figure even when one run records several.
+        slot) plus what DMM's circuits on the pair hold. Later changes in the
+        calendar are the schedule's to handle. Each figure is stamped with its
+        staging, so an edge takes the latest staging's figure even when one run
+        records several.
 
         SENSE-O's figure for a new rule is what its path has left after every circuit
         on it, DMM's own included, and DMM shares a pair between its requests, so a

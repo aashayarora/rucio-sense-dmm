@@ -237,7 +237,7 @@ def stage_link(profile_uuid, src_site, dst_site, src_ip_range, dst_ip_range, vla
         rule_id: Rule ID to use as alias
         
     Returns:
-        Response dict containing service_uuid, bandwidth info, and URIs
+        Response dict containing service_uuid, the path calendar, and URIs
         
     Raises:
         StagingError: If staging fails. The instance is left in place for the
@@ -261,16 +261,6 @@ def stage_link(profile_uuid, src_site, dst_site, src_ip_range, dst_ip_range, vla
                         {"data.connections[0].terminals[1].vlan_tag": vlan_range}
                     ]
                 }, 
-                {
-                    "ask": "total-block-maximum-bandwidth",
-                    "options": [
-                        {
-                            "name": "Connection 1",
-                            "start": "now",
-                            "end-before": "+24h"
-                        }
-                    ]
-                },
                 {
                     "ask": "extract-result-values",
                     "options": [
@@ -360,7 +350,7 @@ def parse_staging_response(response, src_ip_range=None, dst_ip_range=None):
         dst_ip_range: Known destination IPv6 prefix (used to match URIs to correct endpoints)
 
     Returns:
-        Tuple of (sense_uuid, bandwidth_mbps, src_uri, dst_uri)
+        Tuple of (sense_uuid, src_uri, dst_uri)
     """
     if not isinstance(response, dict):
         raise ValueError(f"Invalid staging response type: {type(response)}")
@@ -369,19 +359,14 @@ def parse_staging_response(response, src_ip_range=None, dst_ip_range=None):
     queries = response.get("queries")
     if not sense_uuid:
         raise ValueError("Missing service_uuid in staging response")
-    if not isinstance(queries, list) or len(queries) < 3:
+    if not isinstance(queries, list):
         raise ValueError("Staging response has incomplete queries payload")
 
-    bw_query = queries[1] if isinstance(queries[1], dict) else {}
-    bw_results = bw_query.get("results", [])
-    if not bw_results:
-        raise ValueError("Missing bandwidth results in staging response")
-    raw_bw_bps = int((bw_results[0] or {}).get("bandwidth", 0))
-    bandwidth_mbps = raw_bw_bps / (1000 * 1000)
-    logging.debug(f"Staging bandwidth: raw={raw_bw_bps} bps → {bandwidth_mbps:.0f} Mbps")
-
-    extract_query = queries[2] if isinstance(queries[2], dict) else {}
-    extract_results = extract_query.get("results", [])
+    extract_results = []
+    for query in queries:
+        if isinstance(query, dict) and (query.get("asked") or query.get("ask")) == "extract-result-values":
+            extract_results = query.get("results") or []
+            break
     if len(extract_results) < 2:
         raise ValueError("Missing endpoint extraction results in staging response")
 
@@ -389,7 +374,7 @@ def parse_staging_response(response, src_ip_range=None, dst_ip_range=None):
     if not src_uri or not dst_uri:
         raise ValueError("Missing source or destination IPv6 subnet URI in staging response")
 
-    return sense_uuid, bandwidth_mbps, src_uri, dst_uri
+    return sense_uuid, src_uri, dst_uri
 
 def _match_uris_to_endpoints(extract_results, src_ip_range, dst_ip_range):
     """
