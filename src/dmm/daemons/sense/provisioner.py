@@ -26,6 +26,8 @@ class SENSEProvisionerDaemon(DaemonBase):
     def __init__(self, frequency, **kwargs):
         super().__init__(frequency, **kwargs)
         self.profile_uuid = config_get("sense", "profile_uuid")
+        self.sense_principal = config_get("sense", "sense_principal")
+        self.sense_project = config_get("sense", "sense_project")
         
     def process(self, **kwargs):
         self.run_once(**kwargs)
@@ -99,6 +101,8 @@ class SENSEProvisionerDaemon(DaemonBase):
                 response = provision_link(
                     sense_uuid=req.sense_uuid,
                     profile_uuid=self.profile_uuid,
+                    sense_principal=self.sense_principal,
+                    sense_project=self.sense_project,
                     bandwidth_mbps=req.allocated_bandwidth_mbps,
                     src_site=req.src_site,
                     dst_site=req.dst_site,

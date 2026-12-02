@@ -223,12 +223,14 @@ def discard_instance(sense_uuid, status):
         cancel_link(sense_uuid, status)
     delete_instance(sense_uuid)
 
-def stage_link(profile_uuid, src_site, dst_site, src_ip_range, dst_ip_range, vlan_range, rule_id):
+def stage_link(profile_uuid, sense_principal, sense_project, src_site, dst_site, src_ip_range, dst_ip_range, vlan_range, rule_id):
     """
     Stage a new SENSE link by creating a new instance.
     
     Args:
         profile_uuid: SENSE service profile UUID
+        sense_principal: SENSE principal (e.g. "/LBNL/ESnet")
+        sense_project: SENSE project name (e.g. "RUCIO-SENSE-DMM")
         src_site: Source site object with sense_uri
         dst_site: Destination site object with sense_uri
         src_ip_range: Source endpoint IPv6 range
@@ -272,7 +274,9 @@ def stage_link(profile_uuid, src_site, dst_site, src_ip_range, dst_ip_range, vla
                     ]
                 }
             ],
-            "alias": rule_id
+            "alias": rule_id,
+            "principal": sense_principal,
+            "project": sense_project
         }
         logging.debug(f"SENSE stage intent for {rule_id} on {getattr(workflow_api, 'si_uuid', None)}: {json.dumps(intent)}")
         response = workflow_api.instance_create(json.dumps(intent))
@@ -550,7 +554,7 @@ def parse_circuit_path(response):
             hops.append(hop)
     return hops
 
-def provision_link(sense_uuid, profile_uuid, bandwidth_mbps, src_site, dst_site, 
+def provision_link(sense_uuid, profile_uuid, sense_principal, sense_project, bandwidth_mbps, src_site, dst_site,
                    src_ip_range, dst_ip_range, vlan_range, rule_id):
     """
     Provision a SENSE link (commit and activate).
@@ -558,6 +562,8 @@ def provision_link(sense_uuid, profile_uuid, bandwidth_mbps, src_site, dst_site,
     Args:
         sense_uuid: SENSE instance UUID
         profile_uuid: SENSE service profile UUID
+        sense_principal: SENSE principal (e.g. "/LBNL/ESnet")
+        sense_project: SENSE project name (e.g. "RUCIO-SENSE-DMM")
         bandwidth_mbps: Bandwidth to provision in Mbps
         src_site: Source site object with sense_uri
         dst_site: Destination site object with sense_uri
@@ -599,7 +605,9 @@ def provision_link(sense_uuid, profile_uuid, bandwidth_mbps, src_site, dst_site,
                     ]
                 }
             ],
-            "alias": rule_id
+            "alias": rule_id,
+            "principal": sense_principal,
+            "project": sense_project
         }
         logging.debug(f"SENSE provision intent for {rule_id} on {sense_uuid}: {json.dumps(intent)}")
         response = workflow_api.instance_create(json.dumps(intent))
@@ -613,7 +621,7 @@ def provision_link(sense_uuid, profile_uuid, bandwidth_mbps, src_site, dst_site,
         logging.error(f"Failed to provision request {rule_id}: {e}")
         raise
 
-def modify_link(sense_uuid, profile_uuid, bandwidth_mbps, src_site, dst_site,
+def modify_link(sense_uuid, profile_uuid, sense_principal, sense_project, bandwidth_mbps, src_site, dst_site,
                 src_ip_range, dst_ip_range, vlan_range, rule_id):
     """
     Modify an existing SENSE link's bandwidth.
@@ -621,6 +629,8 @@ def modify_link(sense_uuid, profile_uuid, bandwidth_mbps, src_site, dst_site,
     Args:
         sense_uuid: SENSE instance UUID
         profile_uuid: SENSE service profile UUID
+        sense_principal: SENSE principal (e.g. "/LBNL/ESnet")
+        sense_project: SENSE project name (e.g. "RUCIO-SENSE-DMM")
         bandwidth_mbps: New bandwidth in Mbps
         src_site: Source site object with sense_uri
         dst_site: Destination site object with sense_uri
@@ -647,7 +657,9 @@ def modify_link(sense_uuid, profile_uuid, bandwidth_mbps, src_site, dst_site,
                         {"data.connections[0].bandwidth.capacity": str(int(bandwidth_mbps))},
                     ]
                 }
-            ]
+            ],
+            "principal": sense_principal,
+            "project": sense_project
         }
         logging.debug(f"SENSE modify intent for {rule_id} on {sense_uuid}: {json.dumps(intent)}")
         response = workflow_api.instance_modify(json.dumps(intent), sync="true")

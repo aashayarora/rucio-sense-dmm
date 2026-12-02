@@ -21,6 +21,8 @@ db_name=dmm
 
 [sense]
 profile_uuid=
+sense_principal=
+sense_project=
 sense_keep_alive_seconds=60
 keep_failed_instances=false
 path_check_enabled=true
