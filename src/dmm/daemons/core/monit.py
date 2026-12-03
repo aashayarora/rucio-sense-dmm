@@ -243,12 +243,12 @@ class MonitDaemon(DaemonBase):
         """
         HEALTH_OK, HEALTH_BAD, or None when the FTS view gives no basis for one.
 
-        No basis: no jobs found yet, a view FTS didn't fully answer or that has
+        No basis: no files seen yet, a view Rucio didn't answer for or that has
         gone stale, or nothing left to move - a rule whose files are all done has
         no data to be moving.
         """
         summary = req.fts_summary or {}
-        if not summary.get("jobs") or not summary.get("complete"):
+        if not summary.get("files") or not summary.get("complete"):
             return None
         checked_at = _parse_utc(summary.get("checked_at"))
         progress_at = _parse_utc(summary.get("progress_at"))

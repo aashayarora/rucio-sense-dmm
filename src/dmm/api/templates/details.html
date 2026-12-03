@@ -155,14 +155,14 @@
                 {% if progress is not none %}
                 <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ '%.0f' % progress }}"><div class="progress-fill{% if fts_failed %} has-failures{% endif %}" style="width: {{ '%.1f' % progress }}%"></div></div>
                 {% endif %}
-                <div class="kpi-sub">{% if fts_total %}{{ fts_done }} of {{ fts_total }} files{% if fts_failed %} &middot; <span class="text-bad">{{ fts_failed }} failed</span>{% endif %}{% else %}No FTS jobs found yet{% endif %}</div>
+                <div class="kpi-sub">{% if fts_total %}{{ fts_done }} of {{ fts_total }} files{% if fts_failed %} &middot; <span class="text-bad">{{ fts_failed }} failed</span>{% endif %}{% else %}No transfers seen yet{% endif %}</div>
             </div>
         </section>
 
         <section class="panels">
             <article class="panel">
                 <h3>Transfers</h3>
-                {% if fts.get('jobs') %}
+                {% if fts_total %}
                 <dl class="facts">
                     <dt>Files</dt>
                     <dd class="chips">
@@ -173,14 +173,14 @@
                     <dt>Data delivered</dt><dd>{{ bytes(fts_bytes_done) }} of {{ bytes(fts_bytes) }}</dd>
                     <dt>Delivery rate</dt><dd>{{ rate(fts.get('throughput_mbps')) }}</dd>
                     <dt>FTS jobs</dt>
-                    <dd>{{ fts.get('jobs') }}{% set job_states = fts.get('job_states') or {} %}{% if job_states %} <span class="muted">&middot; {% for state, count in job_states | dictsort %}{{ count }} {{ state | lower }}{% if not loop.last %}, {% endif %}{% endfor %}</span>{% endif %}</dd>
+                    <dd>{{ fts.get('jobs') or 0 }}</dd>
                     <dt>Last delivery</dt><dd>{{ ts(fts.get('progress_at')) }}</dd>
                     <dt>Last checked</dt>
                     <dd>{{ ts(fts.get('checked_at')) }}{% if fts.get('complete') == false %} <span class="status-badge status-warn">Partial</span>{% endif %}</dd>
                 </dl>
-                <p class="panel-note">Delivery rate covers finished files only. Per-job detail is in the <a href="/api/requests/{{ data.rule_id }}">JSON API</a>.</p>
+                <p class="panel-note">Progress is from the rule's Rucio locks; the delivery rate covers files finished since DMM began watching. FTS job ids are in the <a href="/api/requests/{{ data.rule_id }}">JSON API</a>.</p>
                 {% else %}
-                <p class="empty-note">No FTS jobs have been found for this rule yet. They appear once Rucio submits its transfers.</p>
+                <p class="empty-note">Rucio has reported no transfers for this rule yet.</p>
                 {% endif %}
             </article>
 

@@ -11,7 +11,7 @@ from dmm.core.rucio import RucioConnection
 from dmm import follow_log_file_in_child
 from dmm.db.session import get_engine
 from dmm.core.health import reset_heartbeats
-from dmm.core.fts import stream_adjustment_enabled
+from dmm.core.fts import check_fts_config, stream_adjustment_enabled
 from dmm.api.frontend import auth_enabled
 from dmm.api.auth import login_settings
 
@@ -54,6 +54,9 @@ class DMM:
         # Not optional: daemons that need Rucio wait on its answer, and with
         # nothing asking they would wait forever after one failed check.
         self.rucio_heartbeat_frequency = config_get_int("daemons", "rucio_heartbeat", default=60, constraint="pos")
+
+        if stream_adjustment_enabled():
+            check_fts_config()
 
         self.lock = threading.Lock()
         self.running = True

@@ -34,7 +34,6 @@ DMM can't run without these:
 |---|---|---|
 | `[dmm]` | `port` | the port the web frontend and API listen on |
 | `[sense]` | `profile_uuid` | the SENSE-O service profile every circuit is staged from |
-| `[fts]` | `fts_host`, `cert`, `key` | FTS endpoint and client certificate, for following FTS jobs and setting per-link stream limits |
 
 Everything else has a default.
 
@@ -115,7 +114,7 @@ See [decision-algorithm.md](decision-algorithm.md) for how these fit together.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `host` | unset | Base URL of the Prometheus that scrapes the SiteRM VLAN counters. If it is empty, counter-based throughput monitoring is off and health is judged from the rule's FTS jobs instead. |
+| `host` | unset | Base URL of the Prometheus that scrapes the SiteRM VLAN counters. If it is empty, counter-based throughput monitoring is off and health is judged from the rule's transfer progress in Rucio instead. |
 | `user` | unset | Basic-auth user. If it is empty, DMM sends no credentials. |
 | `password` | unset | Basic-auth password. |
 
@@ -130,10 +129,9 @@ This section isn't in the sample. Every key has a default.
 | `health_min_utilization` | `0.0` (off) | Also count a circuit as unhealthy when its throughput is below this fraction of its allocated bandwidth. It is off because a transfer that doesn't fill its circuit needs tuning, not fixing: scoring that as a fault marked almost every request unhealthy. |
 | `health_strikes` | `2` | Consecutive bad readings before a circuit is called unhealthy. |
 | `throughput_window_seconds` | `300` | Throughput is averaged over this much counter history, not over two consecutive samples. |
-| `health_fts_stall_seconds` | `1800` | When health is judged from FTS (no usable counters): files pending with no bytes delivered for this long counts as a stall. |
-| `health_fts_max_age_seconds` | `600` | An FTS summary older than this, or one FTS didn't fully answer, is not judged, so an FTS outage doesn't look like stalled transfers. |
+| `health_fts_stall_seconds` | `1800` | When health is judged from transfer progress (no usable counters): files pending with no bytes delivered for this long counts as a stall. |
+| `health_fts_max_age_seconds` | `600` | A transfer-progress summary older than this, or one Rucio didn't answer for, is not judged, so an outage doesn't look like stalled transfers. |
 | `circuit_path_retry_seconds` | `600` | Wait before asking SENSE-O again for a circuit's path manifest after it couldn't give one. |
-| `history_pages` | `10` | Pages of Rucio's per-RSE-pair request history searched to find a rule's FTS jobs. `0` disables the history search. |
 | `utilization_excellent` | `0.9` | Web UI only: throughput/allocation ratio shown as EXCELLENT. |
 | `utilization_ok` | `0.8` | Web UI only: ratio shown as OK (below it, LOW). |
 
@@ -141,10 +139,11 @@ This section isn't in the sample. Every key has a default.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `fts_host` | required | FTS REST endpoint, e.g. `https://fts3-pilot.cern.ch:8446`. |
-| `cert` | required | Client certificate for FTS. |
-| `key` | required | Its private key. |
-| `enabled` | `false` | Whether DMM sets per-link stream limits in FTS. Off by default, because FTS 4's optimizer picks the streams itself. While it is off, DMM doesn't run the FTS modifier, ignores `default_num_streams` and `[fts-streams]`, and refuses `update_fts_limit`. FTS job monitoring doesn't depend on it, and still uses `fts_host`, `cert` and `key`. |
+| `fts_host` | required when `enabled` | FTS REST endpoint, e.g. `https://fts3-pilot.cern.ch:8446`. |
+| `cert` | required when `enabled` | Client certificate for FTS. |
+| `key` | required when `enabled` | Its private key. |
+| `ca_path` | `/etc/grid-security/certificates/` | Directory of CA certificates FTS's server certificate is checked against (IGTF bundle, hashed). Only read when `enabled`. |
+| `enabled` | `false` | Whether DMM sets per-link stream limits in FTS. Off by default, because FTS 4's optimizer picks the streams itself. While it is off, DMM doesn't run the FTS modifier, ignores `default_num_streams` and `[fts-streams]`, and refuses `update_fts_limit`. With it on, DMM refuses to start if `fts_host`, `cert` or `key` is unset, the certificate or key can't be read, or `ca_path` isn't a directory. With it off, none of them is read. Transfer monitoring doesn't depend on it: it reads the rule's progress from Rucio and never contacts FTS. |
 | `default_num_streams` | `20` | Stream limit for a site pair that has no entry in `[fts-streams]`. |
 | `max_delete_retries` | `3` | Attempts at removing a finished request's link/SE limits from FTS. After that DMM stops trying and leaves them in place, which does no harm. |
 
@@ -167,7 +166,7 @@ Seconds between runs of each group of daemons.
 | `dmm` | `60` | allocator, decider |
 | `sense` | `60` | SENSE handler, stager, provisioner, modifier, canceller, deleter |
 | `fts` | `60` | FTS stream-limit modifier. Runs only when `[fts] enabled=true`. |
-| `monit` | `60` | circuit health monitor, FTS job monitor |
+| `monit` | `60` | circuit health monitor, transfer progress monitor |
 | `db` | `7200` | site database refresh (sites, endpoints, mesh links from SENSE) |
 | `rucio_heartbeat` | `60` | Rucio reachability probe. Must be greater than 0. |
 

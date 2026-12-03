@@ -1,20 +1,44 @@
 import logging
 import json
+import os
 import requests
 import urllib
 
 from dmm.core.config import config_get, config_get_bool
 
 
+_DEFAULT_CA_PATH = "/etc/grid-security/certificates/"
+
+
 def stream_adjustment_enabled():
     return config_get_bool("fts", "enabled", default=False)
+
+
+def check_fts_config():
+    """
+    Raise at startup if stream adjustment is on without what talking to FTS needs:
+    its endpoint, a readable client certificate and key, and the CA directory.
+    Nothing else in DMM contacts FTS, so with it off none of these are required.
+    """
+    missing = [key for key in ("fts_host", "cert", "key") if not config_get("fts", key, default=None)]
+    if missing:
+        raise RuntimeError(f"[fts] enabled is on but [fts] has no {', '.join(missing)}")
+    unreadable = [path for path in (config_get("fts", "cert"), config_get("fts", "key")) if not os.access(path, os.R_OK)]
+    if unreadable:
+        raise RuntimeError(f"[fts] enabled is on but cannot read {', '.join(unreadable)}")
+    if not os.path.isdir(fts_ca_path()):
+        raise RuntimeError(f"[fts] enabled is on but [fts] ca_path {fts_ca_path()} is not a directory")
+
+
+def fts_ca_path():
+    return config_get("fts", "ca_path", default=_DEFAULT_CA_PATH)
 
 
 class FTSClient:
     def __init__(self):
         self.fts_host = config_get("fts", "fts_host")
         self.cert = (config_get("fts", "cert"), config_get("fts", "key"))
-        self.capath = "/etc/grid-security/certificates/"
+        self.capath = fts_ca_path()
         self.headers = {
             "Content-Type": "application/json",
             "Accept": "application/json"
@@ -42,28 +66,6 @@ class FTSClient:
             logging.error(f"Error while modifying FTS config for {endpoint}: {e}", exc_info=True)
             return False
     
-    def _send_get(self, endpoint, params=None, host=None):
-        """GET from FTS, returning the parsed JSON or None on any failure."""
-        url = (host or self.fts_host).rstrip("/") + endpoint
-        logging.debug(f"FTS GET {url} params={params}")
-        try:
-            response = requests.get(
-                url,
-                params=params,
-                headers=self.headers,
-                cert=self.cert,
-                verify=self.capath,
-                timeout=15,
-            )
-            logging.debug(f"FTS GET {endpoint} response {response.status_code}: {response.text}")
-            if response.status_code != 200:
-                logging.warning(f"FTS GET {url} returned status {response.status_code}: {response.text}")
-                return None
-            return response.json()
-        except (requests.RequestException, ValueError) as e:
-            logging.error(f"Error while querying FTS {url}: {e}", exc_info=True)
-            return None
-
     def _send_delete(self, endpoint, params=None):
         logging.debug(f"FTS DELETE {self.fts_host}{endpoint} params={params}")
         try:
@@ -183,19 +185,3 @@ def delete_fts_config(src_endpoint, dst_endpoint):
     se_deleted = delete_se_config(src_endpoint, dst_endpoint)
     return link_deleted and se_deleted
 
-
-# Per-file fields read for transfer monitoring.
-_JOB_FILE_FIELDS = "file_state,filesize,start_time,finish_time"
-
-
-def get_fts_job(job_id, fts_host=None):
-    """
-    A job's state and its files, or None when FTS could not be asked.
-
-    fts_host is the FTS server the job was submitted to, which Rucio records per
-    request and need not be the one DMM configures links on; without it the
-    configured [fts] fts_host is asked.
-    """
-    client = FTSClient()
-    job_id = urllib.parse.quote(job_id, safe="")
-    return client._send_get(f"/jobs/{job_id}", params={"files": _JOB_FILE_FIELDS}, host=fts_host)

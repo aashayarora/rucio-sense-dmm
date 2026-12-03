@@ -76,7 +76,7 @@ class Request(ModelBase, table=True):
     prometheus_bytes: Optional[float] = Field(default=None)
     health: Optional[str] = Field(default=None)
     # What the health verdict came from: "circuit" (the VLAN's switch counters) or
-    # "fts" (the rule's FTS jobs, when the circuit can't be measured).
+    # "fts" (the rule's transfer progress, when the circuit can't be measured).
     health_source: Optional[str] = Field(default=None)
     sense_retries: Optional[int] = Field(default=0)
     sense_status_since: Optional[datetime] = Field(default=None)
@@ -94,8 +94,8 @@ class Request(ModelBase, table=True):
     rtmon_enabled: Optional[bool] = Field(default=None)
     failure_reason: Optional[str] = Field(default=None)
     failed_at: Optional[datetime] = Field(default=None)
-    # FTS jobs found for the rule, job id -> what the last look at it said; and the
-    # roll-up of all of them. Written by FTSMonitorDaemon.
+    # FTS jobs Rucio listed for the rule, job id -> {host}; and the rule's transfer
+    # progress from its Rucio locks. Written by FTSMonitorDaemon.
     fts_jobs: Optional[dict] = Field(default=None, sa_column=Column(JSON, nullable=True))
     fts_summary: Optional[dict] = Field(default=None, sa_column=Column(JSON, nullable=True))
 

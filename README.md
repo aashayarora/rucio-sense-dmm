@@ -7,7 +7,7 @@ DMM enables Software-Defined Networking (SDN) operated high-energy physics (HEP)
 
 - **Rucio Server**: Must be running and accessible (with DMM patch applied)
 - **PostgreSQL**: Must be running and reachable by DMM.
-- **Certificates**: Valid X.509 host certificates for authentication with FTS.
+- **Certificates**: X.509 host certificate and key and a CA bundle, only if DMM sets FTS stream limits (`[fts] enabled`).
 - **SENSE OAuth**: Configured `.sense-o-auth.yaml` credentials
 - **Kubernetes**: (for Kubernetes deployment, NRP is recommended)
 - **Docker**: (for Docker deployment)
@@ -18,7 +18,7 @@ DMM requires the following configuration files:
 
 1. **`dmm.cfg`**: DMM-specific configuration, refer to [`docs/configuration.md`](docs/configuration.md) for an example.
 2. **`rucio.cfg`**: Rucio client configuration
-3. **X.509 Certificates**: Host certificate and key (`hostcert.pem`, `hostcert.key.pem`)
+3. **X.509 Certificates** (only with `[fts] enabled`): host certificate and key (`hostcert.pem`, `hostcert.key.pem`) and the CA directory set as `[fts] ca_path`
 4. **`.sense-o-auth.yaml`**: SENSE OAuth credentials
 
 ## Deployment

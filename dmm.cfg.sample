@@ -48,6 +48,7 @@ enabled=true
 fts_host=https://fts3-pilot.cern.ch:8446
 cert=/opt/certs/cert.pem
 key=/opt/certs/key.pem
+ca_path=/etc/grid-security/certificates/
 default_num_streams=20
 max_delete_retries=3
 

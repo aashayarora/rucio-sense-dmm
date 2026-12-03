@@ -163,7 +163,7 @@ def classify_failure_reason(reason) -> str:
 
 
 def _fts_throughput_mbps(req):
-    """The throughput FTS reports the rule's finished files moved at, or None."""
+    """The rate the rule's files were delivered at, from Rucio, or None."""
     return (req.fts_summary or {}).get("throughput_mbps")
 
 
@@ -271,15 +271,15 @@ def _render_metrics(reqs) -> str:
     lines.append("# HELP dmm_request_health Health status (1=healthy, 0=unhealthy, absent=unknown); "
                  "source is circuit (switch counters) or fts (FTS progress, where counters are unavailable)")
     lines.append("# TYPE dmm_request_health gauge")
-    lines.append("# HELP dmm_request_fts_throughput_mbps Rate the rule's finished FTS files were delivered at, in Mbps")
+    lines.append("# HELP dmm_request_fts_throughput_mbps Rate the rule's files were delivered at since DMM began watching it, in Mbps")
     lines.append("# TYPE dmm_request_fts_throughput_mbps gauge")
     lines.append("# HELP dmm_request_fts_bytes_done Bytes in the rule's finished FTS files")
     lines.append("# TYPE dmm_request_fts_bytes_done gauge")
     lines.append("# HELP dmm_request_fts_bytes Bytes in all of the rule's FTS files")
     lines.append("# TYPE dmm_request_fts_bytes gauge")
-    lines.append("# HELP dmm_request_fts_jobs FTS jobs found for the rule")
+    lines.append("# HELP dmm_request_fts_jobs FTS jobs Rucio has listed for the rule")
     lines.append("# TYPE dmm_request_fts_jobs gauge")
-    lines.append("# HELP dmm_request_fts_files The rule's FTS files by state")
+    lines.append("# HELP dmm_request_fts_files The rule's files by state, from its Rucio locks")
     lines.append("# TYPE dmm_request_fts_files gauge")
     lines.append("# HELP dmm_request_utilization_ratio Measured circuit throughput as a fraction of allocated bandwidth")
     lines.append("# TYPE dmm_request_utilization_ratio gauge")
@@ -344,13 +344,13 @@ def _render_metrics(reqs) -> str:
         if str(req.health) in ("0", "1"):
             _emit_gauge(lines, "dmm_request_health", int(req.health),
                         {**labels, "source": req.health_source or "circuit"})
-        # A rule FTS has told DMM nothing about emits none of these, rather
+        # A rule Rucio has told DMM nothing about emits none of these, rather
         # than zeros that read as a stalled transfer.
         summary = req.fts_summary or {}
         throughput = _fts_throughput_mbps(req)
         _emit_gauge(lines, "dmm_request_fts_throughput_mbps", throughput, labels)
-        if summary.get("jobs"):
-            _emit_gauge(lines, "dmm_request_fts_jobs", summary["jobs"], labels)
+        if summary.get("files"):
+            _emit_gauge(lines, "dmm_request_fts_jobs", summary.get("jobs"), labels)
             _emit_gauge(lines, "dmm_request_fts_bytes_done", summary.get("bytes_done"), labels)
             _emit_gauge(lines, "dmm_request_fts_bytes", summary.get("bytes"), labels)
             for state, count in sorted((summary.get("files") or {}).items()):

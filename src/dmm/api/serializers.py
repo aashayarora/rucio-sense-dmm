@@ -88,7 +88,7 @@ def request_to_dict(req, detail: bool = True) -> dict:
             "throughput_mbps": req.prometheus_throughput,
             "bytes": req.prometheus_bytes,
         },
-        # Roll-up of the rule's FTS jobs; None until the monitor has found any.
+        # The rule's transfer progress from Rucio; None until the monitor has read it.
         "fts_transfers": req.fts_summary,
         "timestamps": {
             "created_at": _iso(req.created_at),
