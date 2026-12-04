@@ -15,6 +15,7 @@ from dmm.core.allocation import (
     subnet_pool_name,
 )
 from dmm.core.sense import is_circuit_active
+from dmm.core.liveness import is_usable, unusable_reason
 
 # Statuses that mean a request is actively using its endpoints.
 _ACTIVE_STATUSES = {
@@ -108,6 +109,15 @@ class AllocatorDaemon(DaemonBase):
                 and req_fin.dst_pool_site == new_request.src_pool_site
             )
 
+            if (same_direction or reverse_direction) and not (
+                is_usable(req_fin.src_endpoint) and is_usable(req_fin.dst_endpoint)
+            ):
+                logging.info(
+                    f"Not reusing circuit {req_fin.sense_uuid} from {req_fin.rule_id} for "
+                    f"{new_request.rule_id}: one of its endpoints fails its XRootD probe"
+                )
+                continue
+
             if same_direction or reverse_direction:
                 session.refresh(req_fin, with_for_update=True)
                 if req_fin.transfer_status != RequestStatus.FINISHED or not is_circuit_active(req_fin.sense_circuit_status):
@@ -167,44 +177,58 @@ class AllocatorDaemon(DaemonBase):
             logging.error(f"Request {new_request.rule_id} is missing source or destination site")
             return
         
-        src_allocation = None
-        dst_allocation = None
         src_endpoint = None
         dst_endpoint = None
         endpoints_marked = False
+        held = []
 
         # Subnet pools are per logical site, endpoints belong to the physical one.
         src_pool_site = new_request.src_pool_site
         dst_pool_site = new_request.dst_pool_site
+        sides = [
+            ("source", src_pool_site, new_request.src_site.name),
+            ("destination", dst_pool_site, new_request.dst_site.name),
+        ]
 
         try:
-            src_allocation = allocate_address(src_pool_site, new_request.rule_id)
-            dst_allocation = allocate_address(dst_pool_site, new_request.rule_id)
+            # Dead subnets stay held until the end so SENSE-O can't hand them out again;
+            # both sides share one allocation name, so a live side is re-allocated with the other.
+            attempts = 1 + sum(self._unusable_count(site_name, session) for _, _, site_name in sides)
+            dead = []
+            picked = []
+            for attempt in range(attempts):
+                alloc_name = new_request.rule_id if attempt == 0 else f"{new_request.rule_id}-{attempt}"
+                for pool_site, name, endpoint in picked:
+                    if is_usable(endpoint):
+                        free_address(pool_site, name)
+                        held.remove((pool_site, name))
+                picked = []
+                for side, pool_site, site_name in sides:
+                    try:
+                        subnet = format_ipv6_compressed(allocate_address(pool_site, alloc_name))
+                    except Exception as e:
+                        if not dead:
+                            raise
+                        raise ValueError(f"{e}; skipped endpoints failing their XRootD probe: {'; '.join(dead)}") from e
+                    held.append((pool_site, alloc_name))
+                    endpoint = Endpoint.get_for_allocation(site_name=site_name, ip_range=subnet, session=session)
+                    if not endpoint:
+                        raise ValueError(
+                            f"Subnet {subnet} from pool {subnet_pool_name(pool_site)} is not a registered "
+                            f"endpoint of physical site {site_name} — check that site's SENSE metadata"
+                        )
+                    picked.append((pool_site, alloc_name, endpoint))
+                    if not is_usable(endpoint):
+                        reason = f"{side} {endpoint.hostname} ({subnet}) is {unusable_reason(endpoint)}"
+                        dead.append(reason)
+                        logging.warning(f"Request {new_request.rule_id}: {reason}, asking SENSE-O for another subnet")
+                if all(is_usable(endpoint) for _, _, endpoint in picked):
+                    break
+            else:
+                raise ValueError(f"No live endpoint pair after {attempts} allocations: {'; '.join(dead)}")
 
-            free_src_ipv6 = format_ipv6_compressed(src_allocation)
-            free_dst_ipv6 = format_ipv6_compressed(dst_allocation)
-
-            src_endpoint = Endpoint.get_for_allocation(
-                site_name=new_request.src_site.name,
-                ip_range=free_src_ipv6,
-                session=session
-            )
-            dst_endpoint = Endpoint.get_for_allocation(
-                site_name=new_request.dst_site.name,
-                ip_range=free_dst_ipv6,
-                session=session
-            )
-
-            if not src_endpoint:
-                raise ValueError(
-                    f"Subnet {free_src_ipv6} from pool {subnet_pool_name(src_pool_site)} is not a registered "
-                    f"endpoint of physical site {new_request.src_site.name} — check that site's SENSE metadata"
-                )
-            if not dst_endpoint:
-                raise ValueError(
-                    f"Subnet {free_dst_ipv6} from pool {subnet_pool_name(dst_pool_site)} is not a registered "
-                    f"endpoint of physical site {new_request.dst_site.name} — check that site's SENSE metadata"
-                )
+            (_, _, src_endpoint), (_, _, dst_endpoint) = picked
+            free_src_ipv6, free_dst_ipv6 = src_endpoint.ip_range, dst_endpoint.ip_range
 
             if src_endpoint.is_allocated:
                 if self._is_orphan(src_endpoint, session):
@@ -232,6 +256,7 @@ class AllocatorDaemon(DaemonBase):
             new_request.update({
                 "src_endpoint": src_endpoint,
                 "dst_endpoint": dst_endpoint,
+                "sense_alloc_rule_id": alloc_name if alloc_name != new_request.rule_id else None,
                 "transfer_status": RequestStatus.ALLOCATED
             }, session=session)
 
@@ -254,20 +279,7 @@ class AllocatorDaemon(DaemonBase):
                     logging.error(f"Failed to free endpoints for {new_request.rule_id}: {endpoint_err}")
                     session.rollback()
 
-            # Clean up SENSE-O allocations
-            if src_allocation:
-                try:
-                    free_address(src_pool_site, new_request.rule_id)
-                    logging.info(f"Freed source allocation for {new_request.rule_id}")
-                except Exception as free_err:
-                    logging.error(f"Failed to free source allocation for {new_request.rule_id}: {free_err}")
-
-            if dst_allocation:
-                try:
-                    free_address(dst_pool_site, new_request.rule_id)
-                    logging.info(f"Freed destination allocation for {new_request.rule_id}")
-                except Exception as free_err:
-                    logging.error(f"Failed to free destination allocation for {new_request.rule_id}: {free_err}")
+            self._free_held(new_request, held)
 
             session.refresh(new_request)
             new_request.mark_failed(f"Endpoint allocation failed: {e}", session=session)
@@ -276,3 +288,25 @@ class AllocatorDaemon(DaemonBase):
                 f"Failed to allocate endpoints for request {new_request.rule_id}: {str(e)}",
                 exc_info=True,
             )
+            return
+
+        self._free_held(new_request, [h for h in held if h[1] != alloc_name])
+
+    @staticmethod
+    def _unusable_count(site_name, session) -> int:
+        endpoints = Endpoint.get_by_site(site_name=site_name, session=session, use_lock=False)
+        unusable = [endpoint for endpoint in endpoints if not is_usable(endpoint)]
+        if endpoints and len(unusable) == len(endpoints):
+            raise ValueError(f"No live endpoint at {site_name}: all {len(endpoints)} fail their XRootD probe")
+        return len(unusable)
+
+    @staticmethod
+    def _free_held(new_request, held) -> None:
+        for pool_site, alloc_name in held:
+            try:
+                free_address(pool_site, alloc_name)
+            except Exception as free_err:
+                logging.error(
+                    f"Failed to free allocation {alloc_name} in {subnet_pool_name(pool_site)} "
+                    f"for {new_request.rule_id}, free it by hand: {free_err}"
+                )

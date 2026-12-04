@@ -1,3 +1,4 @@
+from datetime import datetime
 from sqlmodel import Field, Relationship, select
 from typing import List, Optional
 
@@ -12,6 +13,10 @@ class Endpoint(ModelBase, table=True):
     protocol: Optional[str] = Field(default=None)
     hostname: Optional[str] = Field(default=None)
     is_allocated: Optional[bool] = Field(default=False)  # Renamed from in_use for clarity
+    liveness_code: Optional[int] = Field(default=None)
+    liveness_detail: Optional[str] = Field(default=None)
+    liveness_checked_at: Optional[datetime] = Field(default=None)
+    liveness_down_at: Optional[datetime] = Field(default=None)
 
     site: Optional["Site"] = Relationship(back_populates='endpoints')
     
