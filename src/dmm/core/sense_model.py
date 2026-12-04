@@ -22,10 +22,13 @@ without any additional setup.
 import collections
 import json
 import logging
+import os
 import re
+import urllib.request
+from urllib.error import HTTPError
 from typing import NamedTuple, Optional
 
-from dmm.core.config import config_get_bool
+from dmm.core.config import config_get, config_get_bool
 
 # --------------------------------------------------------------------------
 # NML / MRS namespace constants
@@ -509,7 +512,49 @@ def _parse_model(raw):
     return graph, meta
 
 
+_portal_cache = {"etag": "", "graph": None, "meta": None}
+
+
+def _fetch_portal(url, token, timeout=60):
+    req = urllib.request.Request(url, headers={
+        "Authorization": f"Bearer {token}", "Accept": "application/json"})
+    if _portal_cache["etag"] and _portal_cache["graph"] is not None:
+        req.add_header("If-None-Match", _portal_cache["etag"])
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            body = resp.read()
+            headers = resp.headers
+    except HTTPError as exc:
+        if exc.code == 304 and _portal_cache["graph"] is not None:
+            return _portal_cache["graph"], _portal_cache["meta"]
+        raise
+    graph = json.loads(body)
+    if not isinstance(graph, dict):
+        raise ValueError("portal model did not parse to a JSON object")
+    meta = {
+        "version":       headers.get("X-Model-Version", ""),
+        "creation_time": headers.get("X-Model-Created", ""),
+        "status":        "portal",
+        "subjects":      len(graph),
+        "bytes":         len(body),
+    }
+    _portal_cache.update(etag=headers.get("ETag", ""), graph=graph, meta=meta)
+    return graph, meta
+
+
 def _fetch_model():
+    url = config_get("sense", "portal_model_url", default=None)
+    token = os.environ.get("DMM_PORTAL_MODEL_TOKEN") or config_get(
+        "sense", "portal_model_token", default=None)
+    if url and token:
+        try:
+            return _fetch_portal(url, token)
+        except Exception as exc:  # noqa: BLE001
+            logging.warning(f"portal model fetch failed, asking SENSE-O: {exc}")
+    return _fetch_sense_o()
+
+
+def _fetch_sense_o():
     """Fetch GET /model via the SDK client and return (graph, meta).
 
     Uses the same WorkflowCombinedApi instance (and therefore the same auth,

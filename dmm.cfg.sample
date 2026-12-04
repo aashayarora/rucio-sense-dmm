@@ -28,6 +28,8 @@ keep_failed_instances=false
 path_check_enabled=true
 no_resources_backoff_seconds=120
 no_resources_blocked_max_retries=3
+; portal_model_url=https://sense-iop.nrp-nautilus.io/api/model/raw
+; portal_model_token=
 
 [rtmon]
 deployment=
