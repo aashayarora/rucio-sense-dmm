@@ -36,6 +36,7 @@ from dmm.api.serializers import _iso, mesh_to_dict, request_to_dict, site_to_dic
 from dmm.core.fts import stream_adjustment_enabled
 from dmm.core.sense import cancel_link, delete_instance
 from dmm.core.utils import release_endpoints_and_addresses
+from dmm.core.liveness import liveness_view
 
 from rucio.client import Client
 
@@ -64,6 +65,8 @@ def _static_version(name):
 templates.env.globals["css_version"] = _static_version("styles.css")
 templates.env.globals["js_version"] = _static_version("ui.js")
 templates.env.globals["current_user"] = current_user
+templates.env.globals["liveness_view"] = liveness_view
+templates.env.filters["liveness_view"] = liveness_view
 templates.env.filters["iso_utc"] = _iso
 
 api = FastAPI()

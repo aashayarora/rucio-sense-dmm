@@ -11,6 +11,8 @@ queries, no session, no locking.
 from datetime import datetime
 from typing import Optional
 
+from dmm.core.liveness import is_usable, liveness_view
+
 
 def _iso(value: Optional[datetime]) -> Optional[str]:
     """Datetimes as ISO-8601 UTC.
@@ -36,6 +38,12 @@ def endpoint_to_dict(endpoint) -> Optional[dict]:
         "ip_range": endpoint.ip_range,
         "protocol": endpoint.protocol,
         "is_allocated": bool(endpoint.is_allocated),
+        "liveness": liveness_view(endpoint)[0],
+        "liveness_code": endpoint.liveness_code,
+        "liveness_detail": endpoint.liveness_detail,
+        "liveness_checked_at": _iso(endpoint.liveness_checked_at),
+        "liveness_down_at": _iso(endpoint.liveness_down_at),
+        "usable": is_usable(endpoint),
     }
 
 

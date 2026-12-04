@@ -15,7 +15,7 @@ from dmm.core.fts import check_fts_config, stream_adjustment_enabled
 from dmm.api.frontend import auth_enabled
 from dmm.api.auth import login_settings
 
-from dmm.daemons.core.sites import RefreshSiteDBDaemon
+from dmm.daemons.core.sites import RefreshSiteDBDaemon, EndpointLivenessDaemon
 
 from dmm.daemons.rucio.initializer import RucioInitDaemon
 from dmm.daemons.rucio.modifier import RucioModifierDaemon
@@ -50,6 +50,7 @@ class DMM:
         self.sense_frequency = config_get_int("daemons", "sense", default=60, constraint="nonneg")
         self.monit_frequency = config_get_int("daemons", "monit", default=60, constraint="nonneg")
         self.sites_frequency = config_get_int("daemons", "db", default=7200, constraint="nonneg")
+        self.liveness_frequency = config_get_int("daemons", "liveness", default=60)
         self.fts_frequency = config_get_int("daemons", "fts", default=60)
         # Not optional: daemons that need Rucio wait on its answer, and with
         # nothing asking they would wait forever after one failed check.
@@ -122,6 +123,7 @@ class DMM:
 
         allocator = AllocatorDaemon(frequency=self.dmm_frequency)
         decider = DeciderDaemon(frequency=self.dmm_frequency)
+        liveness = EndpointLivenessDaemon(frequency=self.liveness_frequency)
 
         monit = MonitDaemon(frequency=self.monit_frequency)
         fts_monit = FTSMonitorDaemon(frequency=self.monit_frequency, kwargs={"client": self.rucio_client})
@@ -138,7 +140,7 @@ class DMM:
         deleter = SENSEDeleterDaemon(frequency=self.sense_frequency)
 
         daemons = [
-            sitedb, allocator, decider, monit, fts_monit,
+            sitedb, liveness, allocator, decider, monit, fts_monit,
             rucio_init, rucio_modifier, rucio_finisher,
             sense_updater, stager, provision, sense_modifier,
             canceller, deleter
@@ -148,7 +150,7 @@ class DMM:
         else:
             logging.info("FTS stream adjustment is off ([fts] enabled=false): FTS's optimizer sets the streams")
 
-        intake = () if config_get("db", "db_type", default="postgresql") == "sqlite" else (rucio_init, allocator)
+        intake = () if config_get("db", "db_type", default="postgresql") == "sqlite" else (rucio_init, allocator, liveness)
 
         logging.info("Starting all daemon threads")
         for daemon in daemons:

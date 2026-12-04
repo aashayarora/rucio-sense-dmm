@@ -110,6 +110,20 @@ class PrometheusUtils:
                 series[(site, host, descr, labels.get("Key"))] = sorted(samples)
         return series
 
+    def get_instant_series(self, expr):
+        """[(labels, value)] for an instant query, or None when Prometheus refuses it."""
+        response = self.submit_query({"query": expr})
+        if response.get("status") != "success":
+            logging.warning(f"Prometheus query {expr} failed: {response.get('error', response.get('status'))}")
+            return None
+        series = []
+        for result in response.get("data", {}).get("result", []):
+            try:
+                series.append((result.get("metric", {}), float(result["value"][1])))
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+        return series
+
     @classmethod
     def _alternation(cls, values):
         """A regex label value matching exactly one of values."""

@@ -19,95 +19,148 @@
         {% set user = current_user(request) %}
         {% if user %}<span class="nav-user">{{ user.name }} <a href="/logout">Log out</a></span>{% endif %}
     </nav>
-    <div class="toolbar sites-toolbar">
-        {% if token_only %}
-        <span class="legend">Importing sites requires a bearer token; use POST /refresh_sites.</span>
-        {% else %}
-        <button type="button" id="refresh-sites" onclick="refreshSites(this)" title="Add sites, endpoints and site pairs that are new in Rucio or SENSE">Import new sites</button>
-        <span class="action-result" id="refresh-result" role="status" aria-live="polite"></span>
-        {% endif %}
-        <a class="btn btn-sm" href="/api/sites" target="_blank" rel="noopener">Raw JSON</a>
-        <span class="legend"><span class="legend-dot legend-free"></span>Free</span>
-        <span class="legend"><span class="legend-dot legend-used"></span>Allocated</span>
-    </div>
-    <div class="container">
-        <table>
-            <thead>
-                <tr>
-                    <th>RSE Name</th>
-                    <th>SENSE URI</th>
-                    <th>Endpoints (in use / total)</th>
-                    <th>IP Range</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for site in data %}
-                {% set used = site.endpoints | selectattr('is_allocated') | list | length %}
-                <tr>
-                    <td>{{ site.name }}</td>
-                    <td title="{{ site.sense_uri }}">{{ site.sense_uri }}</td>
-                    <td>
-                        <div class="endpoint-usage {% if used == site.endpoints | length and site.endpoints | length > 0 %}endpoint-usage-full{% endif %}">
-                            {{ used }} / {{ site.endpoints | length }} in use
-                        </div>
-                        <ul>
-                            {% for endpoint in site.endpoints %}
-                            <li class="{{ 'red' if endpoint.is_allocated else '' }}">
-                                {{ endpoint.hostname }}
-                            </li>
-                            {% endfor %}
-                        </ul>
-                    </td>
-                    <td>
-                        <ul>
-                            {% for endpoint in site.endpoints %}
-                            <li class="{{ 'red' if endpoint.is_allocated else '' }}">
-                                {{ endpoint.ip_range }}
-                            </li>
-                            {% endfor %}
-                        </ul>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-        <script>
-            async function refreshSites(button) {
-                const answer = await confirmAction({
-                    title: "Import new sites?",
-                    message: "Picks up sites, endpoints and site pairs that were added in Rucio or SENSE since DMM last looked.",
-                    steps: [
-                        "DMM reads the list of RSEs from Rucio and maps each one to its physical site, creating sites it has not seen.",
-                        "For each site it fetches the endpoints and IPv6 ranges from SENSE and adds any that are new.",
-                        "It creates the missing links between site pairs, with their VLAN range and link capacity.",
-                    ],
-                    when: "A new site or endpoint was registered in Rucio or SENSE and does not show up here yet.",
-                    note: "Only adds. Existing sites and endpoints are not updated or removed, and running requests are not touched. Can take a while with many sites.",
-                    confirmLabel: "Import new sites",
-                });
-                if (answer === null) return;
+    {% set sites = data | sort(attribute='name') %}
+    {% set totals = namespace(endpoints=0, used=0, up=0, down=0, unknown=0) %}
+    {% for site in sites %}{% for endpoint in site.endpoints %}
+        {% set state = liveness_view(endpoint)[0] %}
+        {% set totals.endpoints = totals.endpoints + 1 %}
+        {% if endpoint.is_allocated %}{% set totals.used = totals.used + 1 %}{% endif %}
+        {% if state == 'up' %}{% set totals.up = totals.up + 1 %}{% elif state == 'down' %}{% set totals.down = totals.down + 1 %}{% else %}{% set totals.unknown = totals.unknown + 1 %}{% endif %}
+    {% endfor %}{% endfor %}
+    <main class="container rule-page sites-page">
+        <section class="rule-head">
+            <div class="rule-head-main">
+                <div class="eyebrow">Inventory</div>
+                <h2 class="page-title">Sites</h2>
+            </div>
+            <div class="rule-tools">
+                {% if token_only %}
+                <span class="muted" title="Use POST /refresh_sites with a bearer token">Importing sites needs a bearer token</span>
+                {% else %}
+                <button type="button" class="btn btn-sm btn-primary" id="refresh-sites" onclick="refreshSites(this)" title="Add sites, endpoints and site pairs that are new in Rucio or SENSE">Import new sites</button>
+                {% endif %}
+                <button type="button" class="btn btn-sm" onclick="location.reload()">Refresh</button>
+                <a class="btn btn-sm" href="/api/sites" target="_blank" rel="noopener">Raw JSON</a>
+            </div>
+        </section>
+        <div class="action-result" id="refresh-result" role="status" aria-live="polite"></div>
 
-                const result = document.getElementById('refresh-result');
-                button.disabled = true;
-                result.className = 'action-result';
-                result.textContent = "Importing…";
-                try {
-                    const response = await fetch('/refresh_sites', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                    });
-                    result.textContent = await response.text();
-                    result.className = 'action-result ' + (response.ok ? 'is-ok' : 'is-error');
-                } catch (error) {
-                    console.error('Error:', error);
-                    result.textContent = "Failed to import sites";
-                    result.className = 'action-result is-error';
-                } finally {
-                    button.disabled = false;
-                }
+        <div class="kpis">
+            <div class="kpi">
+                <span class="kpi-label">Sites</span>
+                <span class="kpi-value">{{ sites | length }}</span>
+                <span class="kpi-sub">{{ sites | selectattr('endpoints') | list | length }} with endpoints</span>
+            </div>
+            <div class="kpi">
+                <span class="kpi-label">Endpoints in use</span>
+                <span class="kpi-value">{{ totals.used }}<span class="kpi-of"> / {{ totals.endpoints }}</span></span>
+                <div class="progress"><div class="progress-fill" style="width: {{ (100 * totals.used / totals.endpoints) if totals.endpoints else 0 }}%"></div></div>
+            </div>
+            <div class="kpi">
+                <span class="kpi-label">Endpoints up</span>
+                <span class="kpi-value {% if totals.up and totals.up == totals.endpoints %}kpi-good{% endif %}">{{ totals.up }}<span class="kpi-of"> / {{ totals.endpoints }}</span></span>
+                <span class="kpi-sub">
+                    {% if totals.down %}<span class="text-bad">{{ totals.down }} down</span>{% if totals.unknown %} · {% endif %}{% endif %}
+                    {% if totals.unknown %}{{ totals.unknown }} without probe data{% endif %}
+                    {% if not totals.down and not totals.unknown %}{{ 'All up' if totals.endpoints else 'No endpoints' }}{% endif %}
+                </span>
+            </div>
+        </div>
+
+        {% for site in sites %}
+        {% set endpoints = site.endpoints | sort(attribute='hostname') %}
+        {% set views = endpoints | map('liveness_view') | list %}
+        {% set used = endpoints | selectattr('is_allocated') | list | length %}
+        {% set down = views | selectattr(0, 'equalto', 'down') | list | length %}
+        {% set up = views | selectattr(0, 'equalto', 'up') | list | length %}
+        <section class="panel site-panel">
+            <div class="site-head">
+                <div class="site-id">
+                    <h3 class="site-name">{{ site.name }}</h3>
+                    <span class="site-uri mono" title="{{ site.sense_uri }}">{{ site.sense_uri or 'No SENSE URI' }}</span>
+                </div>
+                {% if endpoints %}
+                <div class="chips">
+                    <span class="chip {% if used == endpoints | length %}chip-active{% endif %}">{{ used }} / {{ endpoints | length }} in use</span>
+                    {% if down %}<span class="chip chip-failed">{{ down }} down</span>
+                    {% elif up == endpoints | length %}<span class="chip chip-finished">All up</span>
+                    {% elif not up %}<span class="chip">No probe data</span>
+                    {% else %}<span class="chip">{{ up }} up · {{ endpoints | length - up }} unknown</span>{% endif %}
+                </div>
+                {% endif %}
+            </div>
+            {% if endpoints %}
+            <table class="endpoint-table">
+                <thead>
+                    <tr>
+                        <th>Endpoint</th>
+                        <th>IPv6 subnet</th>
+                        <th>Allocation</th>
+                        <th>Liveness</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for endpoint in endpoints %}
+                    {% set state, label, tooltip, note = views[loop.index0] %}
+                    <tr>
+                        <td class="mono">{{ endpoint.hostname }}</td>
+                        <td class="mono">{{ endpoint.ip_range }}</td>
+                        <td>
+                            {% if endpoint.is_allocated %}<span class="status-badge status-info">In use</span>
+                            {% else %}<span class="status-badge status-neutral">Free</span>{% endif %}
+                        </td>
+                        <td>
+                            <span class="status-badge {{ {'up': 'status-good', 'down': 'status-bad'}.get(state, 'status-neutral') }}" title="{{ tooltip }}">{{ label }}</span>
+                            {% if note %}<span class="probe-detail mono" title="{{ note }}">{{ note }}</span>{% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% else %}
+            <p class="empty-note">SENSE-O lists no endpoints for this site.</p>
+            {% endif %}
+        </section>
+        {% else %}
+        <div class="panel empty-state">No sites yet. Import them from Rucio and SENSE-O.</div>
+        {% endfor %}
+    </main>
+    <script>
+        async function refreshSites(button) {
+            const answer = await confirmAction({
+                title: "Import new sites?",
+                message: "Picks up sites, endpoints and site pairs that were added in Rucio or SENSE since DMM last looked.",
+                steps: [
+                    "DMM reads the list of RSEs from Rucio and maps each one to its physical site, creating sites it has not seen.",
+                    "For each site it fetches the endpoints and IPv6 ranges from SENSE and adds any that are new.",
+                    "It creates the missing links between site pairs, with their VLAN range and link capacity.",
+                ],
+                when: "A new site or endpoint was registered in Rucio or SENSE and does not show up here yet.",
+                note: "Only adds. Existing sites and endpoints are not updated or removed, and running requests are not touched. Can take a while with many sites.",
+                confirmLabel: "Import new sites",
+            });
+            if (answer === null) return;
+
+            const result = document.getElementById('refresh-result');
+            button.disabled = true;
+            result.className = 'action-result';
+            result.textContent = "Importing…";
+            try {
+                const response = await fetch('/refresh_sites', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                });
+                result.textContent = await response.text();
+                result.className = 'action-result ' + (response.ok ? 'is-ok' : 'is-error');
+            } catch (error) {
+                console.error('Error:', error);
+                result.textContent = "Failed to import sites";
+                result.className = 'action-result is-error';
+            } finally {
+                button.disabled = false;
             }
-        </script>
-    </div>
+        }
+    </script>
     <footer>
         <p>&copy; Apache License, Version 2.0</p>
     </footer>

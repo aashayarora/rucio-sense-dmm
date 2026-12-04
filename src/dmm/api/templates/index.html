@@ -43,7 +43,23 @@
             <span class="muted" id="meta"></span>
         </form>
 
-        <table>
+        <table class="rules-table">
+            <colgroup>
+                <col>
+                <col class="col-added">
+                <col class="col-status">
+                <col class="col-circuit">
+                <col class="col-rse">
+                <col>
+                <col>
+                <col class="col-rse">
+                <col>
+                <col>
+                <col class="col-prio">
+                <col class="col-size">
+                <col class="col-bw">
+                <col class="col-details">
+            </colgroup>
             <thead>
                 <tr>
                     <th>Rule ID</th>
@@ -56,9 +72,9 @@
                     <th>Destination RSE</th>
                     <th>Destination IPv6 Range</th>
                     <th>Destination Hostname</th>
-                    <th>Priority</th>
-                    <th>Size (GB)</th>
-                    <th>Allocated Bandwidth (Gbps)</th>
+                    <th title="Priority">Prio</th>
+                    <th title="Rule size">Size (GB)</th>
+                    <th title="Allocated bandwidth">Gbps</th>
                     <th>Details</th>
                 </tr>
             </thead>

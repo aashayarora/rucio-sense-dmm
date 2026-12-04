@@ -124,6 +124,20 @@ See [decision-algorithm.md](decision-algorithm.md) for how these fit together.
 | `user` | unset | Basic-auth user. If it is empty, DMM sends no credentials. |
 | `password` | unset | Basic-auth password. |
 
+## `[liveness]`: XRootD endpoint probes
+
+This section isn't in the sample. Every key has a default. It needs `[prometheus] host`.
+
+Each endpoint's redirector gets a small read/write probe, and Prometheus stores the probe's exit code as `xrootd_exit{mode="xrdmapc", name=<redirector>, hostname=<server>}`. `0` means the endpoint is up and any other value means it is down. An endpoint is down if any of its servers is. The allocator never hands out an endpoint that fails. If SENSE-O offers one, DMM keeps that subnet held, asks for another, and frees the held subnet after it finds a live pair. If every endpoint at a site fails, the request fails.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Set to `false` to stop reading the probes and treat every endpoint as usable. |
+| `query` | `xrootd_exit{mode="xrdmapc"}` | Instant query that returns one series for each probed server. |
+| `label` | `name` | Label that holds the redirector. DMM matches it against the endpoint hostname from SENSE, ignoring scheme, port and case. |
+| `max_age_seconds` | `900` | A failed result older than this is ignored. |
+| `recovery_seconds` | `600` | After an endpoint was last seen down, how long its probe must keep passing before DMM allocates it again, so a single good probe after a glitch doesn't bring it back. |
+
 ## `[monit]`: health and throughput tuning
 
 This section isn't in the sample. Every key has a default.
@@ -174,6 +188,7 @@ Seconds between runs of each group of daemons.
 | `fts` | `60` | FTS stream-limit modifier. Runs only when `[fts] enabled=true`. |
 | `monit` | `60` | circuit health monitor, transfer progress monitor |
 | `db` | `7200` | site database refresh (sites, endpoints, mesh links from SENSE) |
+| `liveness` | `60` | endpoint liveness from the XRootD probes in Prometheus |
 | `rucio_heartbeat` | `60` | Rucio reachability probe. Must be greater than 0. |
 
 ## Sections keyed by site pair

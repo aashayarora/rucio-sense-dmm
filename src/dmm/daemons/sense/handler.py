@@ -361,7 +361,7 @@ class SENSEHandlerDaemon(DaemonBase):
                             sense_uuid=req.sense_uuid,
                             src_pool_site=req.src_pool_site,
                             dst_pool_site=req.dst_pool_site,
-                            rule_id=req.rule_id,
+                            rule_id=req.sense_alloc_rule_id or req.rule_id,
                             sense_src_uri=req.sense_src_uri,
                             sense_dst_uri=req.sense_dst_uri
                         )
