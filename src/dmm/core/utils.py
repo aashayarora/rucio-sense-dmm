@@ -5,6 +5,10 @@ def is_sync_timeout(exc) -> bool:
     msg = str(exc).lower()
     return "504" in msg and ("gateway time-out" in msg or "gateway timeout" in msg or "time-out" in msg)
 
+def is_no_response(exc) -> bool:
+    """The SENSE client's error when SENSE-O never answered: it read-timed out on every try."""
+    return "http response is none" in str(exc).lower()
+
 def release_endpoints_and_addresses(req, session):
     """
     Safely marks DB endpoints as free and attempts to release SENSE-O IP locks.

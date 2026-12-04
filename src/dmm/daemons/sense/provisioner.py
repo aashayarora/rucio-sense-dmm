@@ -3,6 +3,7 @@ import logging
 from dmm.daemons.base import DaemonBase
 from dmm.db.session import databased
 
+from dmm.models.base import utcnow
 from dmm.models.request import Request, RequestStatus
 from dmm.models.mesh import Mesh
 from dmm.models.path_port import PathPort
@@ -35,9 +36,12 @@ class SENSEProvisionerDaemon(DaemonBase):
     @databased
     def run_once(self, session=None):
         # make sure there are no stale requests before provisioning any new ones
-        # An escalated one is waiting on an admin and must not stop everyone else.
+        # An escalated one is waiting on an admin, and one waiting out a SENSE
+        # retry delay on SENSE-O; neither must stop everyone else.
+        now = utcnow()
         reqs_stale = Request.get_by_status(statuses=[RequestStatus.STALE], session=session)
-        if any(not r.sense_escalation for r in reqs_stale):
+        waiting = {r.rule_id for r in reqs_stale if r.sense_next_attempt_at is not None and now < r.sense_next_attempt_at}
+        if any(not r.sense_escalation and r.rule_id not in waiting for r in reqs_stale):
             logging.debug("Stale requests exist, skipping provisioning")
             return
 
@@ -45,7 +49,10 @@ class SENSEProvisionerDaemon(DaemonBase):
         if reqs_decided == []:
             return
         for r in reqs_stale:
-            logging.warning(f"Provisioning despite STALE request {r.rule_id}: it is escalated ({r.sense_escalation})")
+            if r.sense_escalation:
+                logging.warning(f"Provisioning despite STALE request {r.rule_id}: it is escalated ({r.sense_escalation})")
+            else:
+                logging.info(f"Provisioning despite STALE request {r.rule_id}: its next SENSE try is at {r.sense_next_attempt_at} UTC")
             
         # Check which specific requests have provisioning in progress
         # Build a set of rule_ids that are currently being provisioned

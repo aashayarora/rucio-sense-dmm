@@ -29,7 +29,7 @@ from dmm.core.sense import (
     is_stalled_status,
     verify_instance,
 )
-from dmm.core.sense_triage import RECOMMENDATIONS, triage, backoff_seconds, ESCALATE
+from dmm.core.sense_triage import BUSY, RECOMMENDATIONS, ESCALATE, backoff_seconds, busy_since, triage
 from dmm.models.base import utcnow
 from dmm.models.mesh import Mesh
 from dmm.models.request import Request, RequestStatus, SenseCircuitStatus
@@ -88,6 +88,24 @@ def escalate(req, stage, reason, detail, session):
             f"Recommended: {recommendation}. Last error: {detail}"
         )
     req.set_escalation(f"{stage}:{reason}", session=session)
+
+
+def wait_while_busy(req, stage, error, result, session):
+    """
+    Put off the next try while SENSE-O finishes an earlier operation on the
+    circuit. Not a refusal, so it uses no retry; escalates once that operation
+    has run for longer than [sense] busy_escalate_seconds.
+    """
+    since = busy_since(error)
+    limit = config_get_int("sense", "busy_escalate_seconds", default=3600, constraint="nonneg")
+    if since is not None and (utcnow() - since).total_seconds() > limit:
+        escalate(req, stage, BUSY, error, session)
+        return
+    req.update({"sense_next_attempt_at": utcnow() + timedelta(seconds=result.backoff_seconds)}, session=session)
+    logging.warning(
+        f"SENSE {stage} of {req.rule_id} waits {result.backoff_seconds}s: SENSE-O is still running "
+        f"an earlier operation on {req.sense_uuid} (since {since or 'unknown'} UTC)"
+    )
 
 
 def attempt_due(req, delay_seconds, session):

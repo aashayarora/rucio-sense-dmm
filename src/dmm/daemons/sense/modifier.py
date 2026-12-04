@@ -9,9 +9,9 @@ from dmm.models.request import Request, RequestStatus, SenseCircuitStatus
 from dmm.models.mesh import Mesh
 
 from dmm.core.config import config_get
-from dmm.core.utils import is_sync_timeout
-from dmm.core.recovery import MODIFY, escalate, hard_modify
-from dmm.core.sense_triage import ESCALATE, backoff_seconds, triage
+from dmm.core.utils import is_no_response, is_sync_timeout
+from dmm.core.recovery import MODIFY, escalate, hard_modify, wait_while_busy
+from dmm.core.sense_triage import BUSY, ESCALATE, backoff_seconds, triage
 from dmm.core.sense import (
     modify_link,
     parse_circuit_vlans,
@@ -166,19 +166,23 @@ class SENSEModifierDaemon(DaemonBase):
                 logging.info(f"Submitted bandwidth modification for {req.rule_id}, waiting for SENSE confirmation")
 
             except Exception as e:
-                if is_sync_timeout(e):
-                    # 504 — the modify is almost certainly still committing upstream and
+                if is_sync_timeout(e) or is_no_response(e):
+                    # 504 or no answer — the modify is almost certainly still committing upstream and
                     # will succeed. Mark MODIFY_COMMITTING (exactly as on a successful
                     # submit) so the handler confirms MODIFY-READY → PROVISIONED, rather
                     # than re-issuing the modify against an in-flight commit.
                     logging.warning(
-                        f"Modify of {req.rule_id} timed out (504); treating as in-flight, "
+                        f"Modify of {req.rule_id} got no answer ({e}); treating as in-flight, "
                         "marking MODIFY-COMMITTING for handler confirmation"
                     )
                     req.set_sense_circuit_status(
                         status=SenseCircuitStatus.MODIFY_COMMITTING.value, session=session
                     )
                 else:
+                    result = triage(e)
+                    if result.kind == BUSY:
+                        wait_while_busy(req, MODIFY, e, result, session)
+                        continue
                     # A STALE request blocks the provisioner, so a modify SENSE-O keeps
                     # refusing must not be retried forever: rebuild the circuit at the
                     # new bandwidth after a few tries (hard_modify escalates once its
@@ -188,7 +192,6 @@ class SENSEModifierDaemon(DaemonBase):
                         f"Failed to modify link for {req.rule_id} "
                         f"(attempt {req.sense_retries}): {e}", exc_info=True
                     )
-                    result = triage(e)
                     if result.action == ESCALATE:
                         escalate(req, MODIFY, result.kind, e, session)
                     elif req.sense_retries >= result.max_retries:

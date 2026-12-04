@@ -86,12 +86,18 @@ Optional OpenID Connect login against SENSE-O's Keycloak. Login is on when `clie
 | `no_resources_max_retries` | `1` | Restages after SENSE-O refuses a staging for lack of resources ("cannot find feasible path"). |
 | `no_resources_backoff_seconds` | `120` | First wait before such a restage. It doubles after each retry, up to an hour. |
 | `no_resources_blocked_max_retries` | `3` | Restages allowed instead of `no_resources_max_retries` when the refusal came while DMM's own circuits were holding the path, which can clear as they shrink or end. Each refused instance stays in `CREATE - FAILED` for an admin to delete, and an `ESCALATION` log line names it. |
+| `busy_backoff_seconds` | `120` | Wait before trying a modify again after SENSE-O answers 409 "Instance … is busy" because an earlier operation on the instance is still running. This counts as neither a retry nor a reason to rebuild the circuit. |
+| `busy_escalate_seconds` | `3600` | Once SENSE-O's earlier operation has kept the instance busy this long, DMM escalates instead of waiting. |
 | `max_hard_modifies` | `1` | How many times a circuit whose modify failed or stalled may be torn down and rebuilt from staging before DMM escalates. |
 | `cancel_max_retries` | `3` | Force-cancels of a circuit whose cancel failed, before DMM escalates. |
 | `stall_verify_seconds` | `900` | Once a circuit has sat in a `COMMITTED` state this long, DMM asks SENSE-O to verify it (once). |
 | `stall_escalate_seconds` | `1800` | Once a circuit has sat in a `COMMITTED` state this long, DMM rebuilds it if it was stuck in a modify and escalates otherwise. A finished request's stuck circuit is force-cancelled. |
 
 DMM does not retry authentication errors (HTTP 401/403) or other SENSE-O 5xx errors. It escalates them straight away.
+
+A modify that gets no answer (a 504, or the SENSE client giving up after its read timeout) is treated as still committing: the handler marks it done once SENSE-O shows the circuit ready.
+
+New circuits are not provisioned while a modify is pending (a STALE request), so that reductions free their bandwidth first. A STALE request that is escalated, or that is waiting before its next SENSE try, does not hold them back.
 
 ## `[rtmon]`
 

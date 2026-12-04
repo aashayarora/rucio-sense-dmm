@@ -11,6 +11,7 @@ the transient failure the workflow most needs to retry, not escalate.
 Kinds are bounded strings, so they can be used as metric labels.
 """
 import re
+from datetime import datetime
 from typing import NamedTuple, Optional
 
 from dmm.core.config import config_get_int
@@ -32,6 +33,9 @@ NO_VLANS = "no_vlans"          # topology joined at zero rate but no VLAN id is 
 NO_TOPOLOGY = "no_topology"    # endpoints not joined in the model at all
 # SENSE-O no longer knows the instance.
 INSTANCE_GONE = "instance_gone"
+# SENSE-O refuses with 409 while an earlier operation on the instance still
+# runs. It clears by itself, so DMM waits; rebuilding the circuit cannot help.
+BUSY = "instance_busy"
 # A circuit reached a FAILED state while DMM was watching it.
 CIRCUIT_FAILED = "circuit_failed"
 # DMM's credentials were refused. Retrying cannot fix that.
@@ -72,6 +76,7 @@ _NO_RESOURCES = (
 )
 
 _HTTP_CODE = re.compile(r"returned code (\d{3})|\((\d{3})\) reason")
+_BUSY_SINCE = re.compile(r"running on it since (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
 
 # What an admin should do about each kind, for escalation messages and alerts.
 RECOMMENDATIONS = {
@@ -81,6 +86,7 @@ RECOMMENDATIONS = {
     NO_VLANS:     "free a VLAN id on the blocked cable (cancel stale SENSE instances holding VLANs on this path)",
     NO_TOPOLOGY:  "check that the site RM for the missing domain is running and publishing its topology to SENSE-O",
     INSTANCE_GONE: "check SENSE-O for the instance; DMM no longer finds it",
+    BUSY: "check the instance in SENSE-O: an earlier operation on it has not finished and keeps DMM's modify and cancel out",
     CIRCUIT_FAILED: "check the instance's failure in SENSE-O and the site RMs on its path",
     AUTH: "renew DMM's SENSE-O credentials",
     SENSE_ERROR: "check the SENSE-O error in the DMM log and SENSE-O's own logs",
@@ -114,11 +120,23 @@ def http_code(error) -> Optional[int]:
     return int(match.group(1) or match.group(2))
 
 
+def busy_since(error) -> Optional[datetime]:
+    """When the operation SENSE-O reports as keeping the instance busy started (naive UTC), or None."""
+    match = _BUSY_SINCE.search(str(error or ""))
+    return datetime.strptime(match.group(1), "%Y-%m-%dT%H:%M:%S") if match else None
+
+
 def triage(error) -> Triage:
     """Classify a SENSE failure, given the exception or its recorded text."""
     text = str(error or "").lower()
     code = http_code(text)
     max_retries = config_get_int("sense", "max_retries", default=3)
+
+    if code == 409 and "is busy" in text:
+        return Triage(
+            BUSY, RETRY, max_retries,
+            config_get_int("sense", "busy_backoff_seconds", default=120, constraint="nonneg"),
+        )
 
     if any(needle in text for needle in _RM_UNREACHABLE) or code in (502, 503, 504):
         return Triage(
