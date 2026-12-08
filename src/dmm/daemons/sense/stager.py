@@ -111,10 +111,9 @@ class SENSEStagerDaemon(DaemonBase):
 
     @staticmethod
     def _probe_path_on_no_resources(req, session):
-        """After a NO_RESOURCES staging failure, probe the local model to refine the diagnosis.
+        """After a NO_RESOURCES staging failure, probe the model to refine the diagnosis.
 
-        Runs check_path() (GET /model + local NML graph search; read-only, no side
-        effects) and refines the failure_reason written by mark_retry() with the
+        Runs check_path() (read-only, no side effects) and refines the failure_reason written by mark_retry() with the
         more specific verdict, added after SENSE-O's error:
 
           NO_CAPACITY   — topology joined; bottleneck Mbps is the problem.
@@ -123,7 +122,7 @@ class SENSEStagerDaemon(DaemonBase):
           NO_VLANS      — topology joined at zero rate; VLAN ids are exhausted.
           NO_TOPOLOGY   — endpoints not joined in the model at all.
           FEASIBLE_IN_MODEL — model says it fits; SENSE-O refused for another reason.
-          UNKNOWN       — fetch or parse failed; failure_reason is left as-is.
+          UNKNOWN       — no verdict; failure_reason is left as-is.
         """
         src = req.src_site.name if req.src_site else None
         dst = req.dst_site.name if req.dst_site else None
