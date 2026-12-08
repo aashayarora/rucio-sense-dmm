@@ -426,10 +426,10 @@ def get_endpoints_for_site(sense_uri, site_name):
         logging.info(f"Getting list of endpoints for {sense_uri}")
         workflow_api = WorkflowCombinedApi()
         
-        # Determine the correct metadata tag based on site name
-        # TODO: Make this configurable instead of hardcoded
-        # metadata_tag = "/xrootd6" if "FNAL" in site_name else "/xrootd"
-        metadata_tag = "/xrootd"  # Default to /xrootd for now
+        # Metadata tag to query from SENSE-O for this site's endpoint hostnames.
+        # Defaults to "/xrootd"; override per site in dmm.cfg [sense-metadata-tags].
+        # Example: T1_US_FNAL = /xrootd6
+        metadata_tag = config_get("sense-metadata-tags", site_name, default="/xrootd")
         
         manifest_json = {
             "Metadata": "?metadata?",
@@ -683,11 +683,12 @@ def _add_endpoints_for_site(site_, rucio_client, session, rse_name=None):
         raise ValueError(f"No protocol found for RSE {rse_name}")
 
     endpoints_added = 0
+    endpoints_updated = 0
     for iprange, hostname in endpoint_list.items():
         try:
             iprange_compressed = format_ipv6_compressed(iprange)
-            
-            if Endpoint.get_by_ip_range(ip_range=iprange_compressed, session=session, use_lock=False) is None:
+            existing = Endpoint.get_by_ip_range(ip_range=iprange_compressed, session=session, use_lock=False)
+            if existing is None:
                 new_endpoint = Endpoint(
                     site=site_,
                     protocol=protocol,
@@ -698,9 +699,20 @@ def _add_endpoints_for_site(site_, rucio_client, session, rse_name=None):
                 new_endpoint.save(session=session)
                 endpoints_added += 1
             else:
-                logging.debug(f"Endpoint {iprange_compressed} already exists, skipping")
+                if existing.hostname != hostname:
+                    logging.info(
+                        f"Endpoint {iprange_compressed} ({site_.name}) hostname updated: "
+                        f"{existing.hostname!r} -> {hostname!r}"
+                    )
+                    existing.hostname = hostname
+                    session.add(existing)
+                    endpoints_updated += 1
+                else:
+                    logging.debug(f"Endpoint {iprange_compressed} already exists, skipping")
         except Exception as endpoint_err:
             logging.error(f"Failed to add endpoint {iprange} for site {site_.name}: {endpoint_err}")
             continue
-            
-    logging.info(f"Added {endpoints_added} new endpoints for {site_.name}")
+
+    logging.info(
+        f"Endpoints for {site_.name}: {endpoints_added} added, {endpoints_updated} updated"
+    )

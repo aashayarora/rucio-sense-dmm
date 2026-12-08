@@ -81,3 +81,10 @@ T2_US_SDSC-T2_US_Caltech_Test=3602-3606
 [site-aliases]
 
 [subnet-pools]
+
+# Override the SENSE-O metadata tag used to look up XRootD endpoint hostnames,
+# per physical site name. The default tag is /xrootd. Sites with multiple
+# registered server tiers (e.g. FNAL's /xrootd4, /xrootd6, /xrootdproxy) need
+# an explicit entry here to match what the XRootD liveness probes actually test.
+[sense-metadata-tags]
+T1_US_FNAL = /xrootd6
