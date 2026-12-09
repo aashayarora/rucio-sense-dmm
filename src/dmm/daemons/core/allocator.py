@@ -165,6 +165,28 @@ class AllocatorDaemon(DaemonBase):
 
         return False
 
+    @staticmethod
+    def _preferred_subnet(site_name, session) -> str | None:
+        """
+        Return a healthy, free endpoint's ip_range as a suggestedRange hint for
+        SENSE-O, or None when no such endpoint exists.
+
+        SENSE-O treats suggestedRange as a best-effort hint: it allocates from
+        that subnet when it is free, and falls back to any free subnet in the pool
+        otherwise.  Passing a known-healthy endpoint's ip_range here steers the
+        allocation toward that endpoint in the common case, reducing or eliminating
+        the retry loop needed when SENSE-O returns a dead subnet.
+        """
+        candidates = [
+            ep for ep in Endpoint.get_by_site(site_name=site_name, session=session, use_lock=False)
+            if is_usable(ep) and not ep.is_allocated
+        ]
+        if not candidates:
+            return None
+        hint = candidates[0].ip_range
+        logging.debug(f"Suggesting subnet {hint} for site {site_name} (liveness OK, not allocated)")
+        return hint
+
     def _allocate_new_endpoints(self, new_request, session) -> None:
         """
         Allocate new endpoints for a new request, get endpoints and ip ranges from SENSE-O
@@ -190,6 +212,13 @@ class AllocatorDaemon(DaemonBase):
             ("destination", dst_pool_site, new_request.dst_site.name),
         ]
 
+        # Pre-compute a preferred (healthy, free) subnet hint per site so SENSE-O
+        # can target a known-good endpoint on the first try.
+        preferred = {
+            site_name: self._preferred_subnet(site_name, session)
+            for _, _, site_name in sides
+        }
+
         try:
             # Dead subnets stay held until the end so SENSE-O can't hand them out again;
             # both sides share one allocation name, so a live side is re-allocated with the other.
@@ -204,8 +233,13 @@ class AllocatorDaemon(DaemonBase):
                         held.remove((pool_site, name))
                 picked = []
                 for side, pool_site, site_name in sides:
+                    # Use the preferred subnet hint on the first attempt only.
+                    # On retries the hint pointed at a dead endpoint, so drop it.
+                    suggested = preferred.get(site_name) if attempt == 0 else None
                     try:
-                        subnet = format_ipv6_compressed(allocate_address(pool_site, alloc_name))
+                        subnet = format_ipv6_compressed(
+                            allocate_address(pool_site, alloc_name, suggested_range=suggested)
+                        )
                     except Exception as e:
                         if not dead:
                             raise

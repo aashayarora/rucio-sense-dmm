@@ -84,13 +84,18 @@ def _one_subnet(response, pool_name):
         f"{type(response).__name__}: {response}"
     )
 
-def allocate_address(pool_site, alloc_name):
+def allocate_address(pool_site, alloc_name, suggested_range=None):
     """
     Allocate an IPv6 address from SENSE-O address pool.
 
     Args:
         pool_site: Logical site name whose address pool to allocate from
         alloc_name: Alias for the allocation used in SENSE-O (typically rule_id)
+        suggested_range: Optional IPv6 subnet (e.g. "2001:48d0:3001:111::/64") to
+            request from SENSE-O first.  SENSE-O tries this range before falling back
+            to any free subnet in the pool, so passing a known-healthy endpoint's
+            ip_range here steers allocation toward that endpoint without mandating it.
+            Must lie within the pool's configured range; None means no preference.
 
     Returns:
         Allocated IPv6 address string
@@ -102,8 +107,15 @@ def allocate_address(pool_site, alloc_name):
     pool_name = subnet_pool_name(pool_site)
     alloc_type = "IPv6"
     try:
-        logging.debug(f"Getting IPv6 allocation from pool {pool_name} for {alloc_name} (type={alloc_type}, netmask=/64, batch=subnet)")
-        response = address_api.allocate_address(pool_name, alloc_type, alloc_name, netmask="/64", batch="subnet")
+        hint = f", suggestedRange={suggested_range}" if suggested_range else ""
+        logging.debug(
+            f"Getting IPv6 allocation from pool {pool_name} for {alloc_name} "
+            f"(type={alloc_type}, netmask=/64, batch=subnet{hint})"
+        )
+        kwargs = dict(netmask="/64", batch="subnet")
+        if suggested_range:
+            kwargs["suggested_range"] = suggested_range
+        response = address_api.allocate_address(pool_name, alloc_type, alloc_name, **kwargs)
         logging.info(f"Got allocation: {response} from pool {pool_name}")
         return _one_subnet(response, pool_name)
     except Exception as e:
