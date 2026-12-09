@@ -17,6 +17,8 @@ class Endpoint(ModelBase, table=True):
     liveness_detail: Optional[str] = Field(default=None)
     liveness_checked_at: Optional[datetime] = Field(default=None)
     liveness_down_at: Optional[datetime] = Field(default=None)
+    liveness_availability: Optional[float] = Field(default=None)
+    liveness_coverage: Optional[float] = Field(default=None)
 
     site: Optional["Site"] = Relationship(back_populates='endpoints')
     

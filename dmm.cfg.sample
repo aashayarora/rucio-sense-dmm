@@ -45,6 +45,15 @@ host=
 user=
 password=
 
+[liveness]
+# enabled=true
+# min_availability=0.9    # block endpoint when 30m avg availability (xrdmapc/read/write) drops below this
+# min_coverage=0.5        # skip gate if probe data covers less than this fraction of the window (optimistic)
+# max_age_seconds=900     # ignore stored result after this many seconds (treat as unknown → usable)
+# recovery_seconds=600    # keep endpoint out this long after recovery (hysteresis)
+# query=<promql>          # override the default avg_over_time PromQL expression
+# label=name              # Prometheus label containing the redirector hostname
+
 [fts]
 enabled=true
 fts_host=https://fts3-pilot.cern.ch:8446
