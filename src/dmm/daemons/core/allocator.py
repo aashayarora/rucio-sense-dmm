@@ -114,7 +114,7 @@ class AllocatorDaemon(DaemonBase):
             ):
                 logging.info(
                     f"Not reusing circuit {req_fin.sense_uuid} from {req_fin.rule_id} for "
-                    f"{new_request.rule_id}: one of its endpoints fails its XRootD probe"
+                    f"{new_request.rule_id}: one of its endpoints fails liveness checks"
                 )
                 continue
 
@@ -209,7 +209,7 @@ class AllocatorDaemon(DaemonBase):
                     except Exception as e:
                         if not dead:
                             raise
-                        raise ValueError(f"{e}; skipped endpoints failing their XRootD probe: {'; '.join(dead)}") from e
+                        raise ValueError(f"{e}; skipped endpoints failing liveness checks: {'; '.join(dead)}") from e
                     held.append((pool_site, alloc_name))
                     endpoint = Endpoint.get_for_allocation(site_name=site_name, ip_range=subnet, session=session)
                     if not endpoint:
@@ -297,7 +297,7 @@ class AllocatorDaemon(DaemonBase):
         endpoints = Endpoint.get_by_site(site_name=site_name, session=session, use_lock=False)
         unusable = [endpoint for endpoint in endpoints if not is_usable(endpoint)]
         if endpoints and len(unusable) == len(endpoints):
-            raise ValueError(f"No live endpoint at {site_name}: all {len(endpoints)} fail their XRootD probe")
+            raise ValueError(f"No live endpoint at {site_name}: all {len(endpoints)} fail liveness checks")
         return len(unusable)
 
     @staticmethod
