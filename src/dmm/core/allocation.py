@@ -667,7 +667,13 @@ def _get_vlan_range_for_pair(site_obj, site_, config_get_func):
 
 def _add_endpoints_for_site(site_, rucio_client, session, rse_name=None):
     """
-    Add endpoints for a site from SENSE metadata.
+    Sync endpoints for a site from SENSE metadata.
+
+    Adds new endpoints, updates hostnames of existing ones, and removes any
+    endpoint whose ip_range is no longer present in SENSE-O's response (stale
+    endpoint pruning).  A stale endpoint that is currently allocated to an active
+    request is not deleted — it is left in place and a warning is logged so an
+    operator can investigate.
 
     Endpoints belong to the physical site, but the protocol has to be read from
     a Rucio RSE - the physical site name is not necessarily one itself.
@@ -694,11 +700,13 @@ def _add_endpoints_for_site(site_, rucio_client, session, rse_name=None):
     if not protocol:
         raise ValueError(f"No protocol found for RSE {rse_name}")
 
+    sense_ranges = set()
     endpoints_added = 0
     endpoints_updated = 0
     for iprange, hostname in endpoint_list.items():
         try:
             iprange_compressed = format_ipv6_compressed(iprange)
+            sense_ranges.add(iprange_compressed)
             existing = Endpoint.get_by_ip_range(ip_range=iprange_compressed, session=session, use_lock=False)
             if existing is None:
                 new_endpoint = Endpoint(
@@ -725,6 +733,23 @@ def _add_endpoints_for_site(site_, rucio_client, session, rse_name=None):
             logging.error(f"Failed to add endpoint {iprange} for site {site_.name}: {endpoint_err}")
             continue
 
+    endpoints_removed = 0
+    for existing_ep in Endpoint.get_by_site(site_name=site_.name, session=session, use_lock=False):
+        if existing_ep.ip_range not in sense_ranges:
+            if existing_ep.is_allocated:
+                logging.warning(
+                    f"Endpoint {existing_ep.ip_range} ({site_.name}) is no longer in the SENSE-O "
+                    f"pool but is currently allocated — leaving it until released"
+                )
+            else:
+                logging.info(
+                    f"Removing stale endpoint {existing_ep.ip_range} ({site_.name}): "
+                    f"no longer in SENSE-O pool"
+                )
+                session.delete(existing_ep)
+                endpoints_removed += 1
+
     logging.info(
-        f"Endpoints for {site_.name}: {endpoints_added} added, {endpoints_updated} updated"
+        f"Endpoints for {site_.name}: {endpoints_added} added, {endpoints_updated} updated, "
+        f"{endpoints_removed} removed"
     )

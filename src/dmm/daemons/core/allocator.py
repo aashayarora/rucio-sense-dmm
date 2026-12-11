@@ -171,11 +171,19 @@ class AllocatorDaemon(DaemonBase):
         Return a healthy, free endpoint's ip_range as a suggestedRange hint for
         SENSE-O, or None when no such endpoint exists.
 
-        SENSE-O treats suggestedRange as a best-effort hint: it allocates from
-        that subnet when it is free, and falls back to any free subnet in the pool
-        otherwise.  Passing a known-healthy endpoint's ip_range here steers the
-        allocation toward that endpoint in the common case, reducing or eliminating
-        the retry loop needed when SENSE-O returns a dead subnet.
+        SENSE-O treats suggestedRange as a best-effort hint only when the hint
+        lies within the pool's configured range: it allocates from that subnet
+        when it is free, and falls back to any other free subnet in the pool
+        when the hint is busy.  However, if the hint is not in the pool at all,
+        SENSE-O returns HTTP 400 and allocates nothing — there is no fallback.
+
+        A stale endpoint row (one that was removed from the SENSE-O pool but not
+        yet pruned from the DMM database) will therefore cause the entire
+        allocation to fail rather than silently falling back to a valid subnet.
+        RefreshSiteDBDaemon prunes stale rows every 2 hours, but there is a
+        window between a pool change and the next refresh during which a stale
+        row could be picked here.  Returning None in that window is safe —
+        SENSE-O will freely pick any available subnet from the pool.
         """
         candidates = [
             ep for ep in Endpoint.get_by_site(site_name=site_name, session=session, use_lock=False)
