@@ -2,12 +2,32 @@ from functools import wraps
 from inspect import iscoroutinefunction, signature
 import logging
 import os
+import time
 
+from sqlalchemy.exc import OperationalError
 from sqlmodel import create_engine, Session
 
 from dmm.core.config import config_get
 
 _ENGINE = None
+
+# ---------------------------------------------------------------------------
+# Deadlock retry configuration
+# Deadlocks are transient: PostgreSQL detects a circular lock wait and rolls
+# back one of the two competing transactions. A brief exponential backoff is
+# enough for the winning transaction to commit and release its locks before we
+# retry. SQLite does not produce DeadlockDetected (it uses a simpler busy-
+# timeout mechanism) so retries are intentionally PostgreSQL-only.
+# ---------------------------------------------------------------------------
+_DEADLOCK_RETRIES = 5
+_DEADLOCK_BACKOFF_BASE = 0.1  # seconds; doubles each attempt: 0.1, 0.2, 0.4, 0.8, 1.6
+
+def _is_deadlock(exc) -> bool:
+    """Return True if exc is a PostgreSQL DeadlockDetected wrapped by SQLAlchemy."""
+    if not isinstance(exc, OperationalError):
+        return False
+    cause = getattr(exc, "__cause__", None)
+    return cause is not None and type(cause).__name__ == "DeadlockDetected"
 
 def _drop_inherited_pool():
     # The frontend is forked after the site refresh has already pooled a
@@ -53,20 +73,45 @@ def get_session():
     return Session(_ENGINE)
 
 def databased(function):
+    """Decorator that injects a managed DB session and commits on success.
+
+    When the decorated function raises a PostgreSQL DeadlockDetected error the
+    entire transaction is retried up to _DEADLOCK_RETRIES times with
+    exponential backoff. All other exceptions are re-raised immediately after
+    a rollback, identical to the pre-retry behaviour.
+
+    If a session is already supplied by the caller (e.g. a nested call) the
+    decorator is a no-op: session lifecycle is the caller's responsibility.
+    """
     if iscoroutinefunction(function):
         @wraps(function)
         async def new_funct(*args, **kwargs):
             if not kwargs.get('session'):
                 with get_session() as session:
-                    try:
-                        call_kwargs = kwargs.copy()
-                        call_kwargs['session'] = session
-                        result = await function(*args, **call_kwargs)
-                        session.commit()
-                    except Exception as e:
-                        session.rollback()
-                        logging.error(f"Database error in {function.__name__}: {e}")
-                        raise
+                    for attempt in range(_DEADLOCK_RETRIES):
+                        try:
+                            call_kwargs = kwargs.copy()
+                            call_kwargs['session'] = session
+                            result = await function(*args, **call_kwargs)
+                            session.commit()
+                            break  # success — exit retry loop
+                        except OperationalError as e:
+                            session.rollback()
+                            if _is_deadlock(e) and attempt < _DEADLOCK_RETRIES - 1:
+                                delay = _DEADLOCK_BACKOFF_BASE * (2 ** attempt)
+                                logging.warning(
+                                    f"Deadlock in {function.__name__} "
+                                    f"(attempt {attempt + 1}/{_DEADLOCK_RETRIES}), "
+                                    f"retrying in {delay:.1f}s"
+                                )
+                                time.sleep(delay)
+                            else:
+                                logging.error(f"Database error in {function.__name__}: {e}")
+                                raise
+                        except Exception as e:
+                            session.rollback()
+                            logging.error(f"Database error in {function.__name__}: {e}")
+                            raise
             else:
                 result = await function(*args, **kwargs)
             return result
@@ -75,15 +120,30 @@ def databased(function):
         def new_funct(*args, **kwargs):
             if not kwargs.get('session'):
                 with get_session() as session:
-                    try:
-                        call_kwargs = kwargs.copy()
-                        call_kwargs['session'] = session
-                        result = function(*args, **call_kwargs)
-                        session.commit()
-                    except Exception as e:
-                        session.rollback()
-                        logging.error(f"Database error in {function.__name__}: {e}")
-                        raise
+                    for attempt in range(_DEADLOCK_RETRIES):
+                        try:
+                            call_kwargs = kwargs.copy()
+                            call_kwargs['session'] = session
+                            result = function(*args, **call_kwargs)
+                            session.commit()
+                            break  # success — exit retry loop
+                        except OperationalError as e:
+                            session.rollback()
+                            if _is_deadlock(e) and attempt < _DEADLOCK_RETRIES - 1:
+                                delay = _DEADLOCK_BACKOFF_BASE * (2 ** attempt)
+                                logging.warning(
+                                    f"Deadlock in {function.__name__} "
+                                    f"(attempt {attempt + 1}/{_DEADLOCK_RETRIES}), "
+                                    f"retrying in {delay:.1f}s"
+                                )
+                                time.sleep(delay)
+                            else:
+                                logging.error(f"Database error in {function.__name__}: {e}")
+                                raise
+                        except Exception as e:
+                            session.rollback()
+                            logging.error(f"Database error in {function.__name__}: {e}")
+                            raise
             else:
                 result = function(*args, **kwargs)
             return result
