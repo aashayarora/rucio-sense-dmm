@@ -77,3 +77,4 @@ Access the DMM web frontend to monitor data flows and manage site configurations
 - Real-time transfer status monitoring
 - Site/RSE management (with refresh capability)
 - Network provisioning status
+- FTS job details for a rule over HTTP: see [docs/fts-jobs-api.md](docs/fts-jobs-api.md)
