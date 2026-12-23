@@ -805,7 +805,10 @@ def _tracked_fts_jobs(rule_id, session=None):
     req = DBRequest.get_by_id(rule_id, session=session, use_lock=False)
     if req is None:
         return None
-    return req.fts_jobs is not None, [(job_id, (job or {}).get("host")) for job_id, job in (req.fts_jobs or {}).items()]
+    tracked = req.fts_jobs if isinstance(req.fts_jobs, dict) else {}
+    return req.fts_jobs is not None, [
+        (job_id, job.get("host") if isinstance(job, dict) else None) for job_id, job in tracked.items()
+    ]
 
 
 def _require_fts_query():
@@ -833,7 +836,11 @@ async def api_request_fts_jobs(
     if tracked is None:
         raise HTTPException(status_code=404, detail=f"Request '{rule_id}' not found")
     monitored, jobs = tracked
-    results = await run_in_threadpool(fts_jobs.query_jobs, jobs[offset:offset + limit])
+    try:
+        results = await run_in_threadpool(fts_jobs.query_jobs, jobs[offset:offset + limit])
+    except Exception as e:
+        logging.error(e, exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal server error")
     if results and all(r["status"] == "error" and r["error"]["code"] in _FTS_UNAVAILABLE for r in results):
         error = results[0]["error"]
         raise HTTPException(status_code=_FTS_UNAVAILABLE[error["code"]], detail=error["message"])

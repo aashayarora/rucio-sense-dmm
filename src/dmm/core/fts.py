@@ -84,12 +84,7 @@ class FTSClient:
             return False
     
     def get_json(self, endpoint, params=None, max_bytes=_MAX_QUERY_BYTES):
-        """
-        GET a JSON document from FTS, read-only and bounded in time and size.
-
-        Raises FTSQueryError rather than returning a falsy value, so a failed
-        read can never be mistaken for an empty answer.
-        """
+        """GET a JSON document from FTS, bounded in time and size. Raises FTSQueryError; never returns a falsy failure."""
         timeout = (_CONNECT_TIMEOUT, config_get_float("fts", "query_timeout", default=10.0))
         try:
             with requests.get(
@@ -107,9 +102,9 @@ class FTSClient:
                     raise FTSQueryError("auth", f"FTS refused DMM's certificate for {endpoint} ({response.status_code})")
                 if response.status_code != 200:
                     raise FTSQueryError("bad_response", f"FTS answered {response.status_code} for {endpoint}")
-                body = b""
+                body = bytearray()
                 for chunk in response.iter_content(chunk_size=65536):
-                    body += chunk
+                    body.extend(chunk)
                     if len(body) > max_bytes:
                         raise FTSQueryError("too_large", f"FTS answer for {endpoint} is over {max_bytes} bytes")
         except requests.Timeout:

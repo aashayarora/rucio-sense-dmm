@@ -209,3 +209,31 @@ def test_not_configured(client, monkeypatch):
     monkeypatch.setattr("dmm.api.frontend.fts_query_configured", lambda: False)
     r = client.get(f"/api/fts/jobs/{JOB}")
     assert r.status_code == 503 and "not configured" in r.json()["detail"]
+
+
+def test_malformed_answers_are_errors_not_500(client, fts):
+    add_request(jobs={JOB: {"host": HOST}, JOB2: {"host": HOST}})
+    bad = {**JOB_BODY, "files": ["oops"]}
+    fts.handler = lambda url, **kw: FakeResponse(body=bad if url.endswith(JOB2) else JOB_BODY)
+    r = client.get("/api/requests/rule1/fts-jobs")
+    assert r.status_code == 200
+    assert [(j["status"], j.get("error", {}).get("code")) for j in r.json()["jobs"]] == [("ok", None), ("error", "bad_response")]
+
+    fts_jobs._cache.clear()
+    add_request(rule_id="rule2", jobs={JOB: {"host": HOST}})
+    fts.handler = lambda url, **kw: FakeResponse(body=bad)
+    assert client.get("/api/requests/rule2/fts-jobs").status_code == 502
+
+    fts_jobs._cache.clear()
+    odd = [{**FILES[0], "filesize": "big", "retry": "x"}, {**FILES[1], "reason": ["not", "text"]}]
+    fts.handler = lambda url, **kw: FakeResponse(body={**JOB_BODY, "files": odd})
+    body = client.get(f"/api/fts/jobs/{JOB}").json()
+    assert body["status"] == "ok" and body["bytes"]["total"] is None and body["errors"] == []
+
+
+def test_rule_jobs_bad_tracked_id_is_not_queried(client, fts):
+    add_request(jobs={"../../other": {"host": HOST}, JOB: "oops"})
+    body = client.get("/api/requests/rule1/fts-jobs").json()
+    assert [j["status"] for j in body["jobs"]] == ["error", "ok"]
+    assert body["jobs"][0]["error"]["code"] == "bad_response"
+    assert [url for url, _ in fts.calls] == [f"{HOST}/jobs/{JOB}"]

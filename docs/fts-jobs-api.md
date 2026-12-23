@@ -1,6 +1,6 @@
 # FTS jobs API
 
-Read-only endpoints that show the FTS jobs behind a rule, for tools (such as the SENSE IOP) that cannot reach Rucio or FTS themselves. DMM reads each job live from FTS with the certificate it already uses for `[fts]`; nothing is stored and nothing in FTS is changed.
+Read-only endpoints that show the FTS jobs behind a rule, for clients that cannot reach Rucio or FTS themselves. DMM reads each job live from FTS with the certificate it already uses for `[fts]`; nothing is stored and nothing in FTS is changed.
 
 Needs `[fts] fts_host`, `cert` and `key` (and `ca_path`). `[fts] enabled` is not required. Without them both endpoints answer `503`. Access is the same as the other `GET /api/...` endpoints: open unless `[auth]` login is on. See [configuration.md](configuration.md) for `query_timeout` and `monitor_url`.
 
@@ -54,7 +54,7 @@ The FTS jobs the FTS monitor noted for the rule (Rucio's in-flight requests, kep
 - Fields FTS did not give are `null`, never `0`: `files`, `bytes`, `retries` and `errors` are `null` when FTS returned no file list; `bytes.done` and `bytes.total` are `null` if any relevant file has no size.
 - `bytes.done` counts finished files only; FTS gives no progress for a file that is still moving, so it is a lower bound while the job runs.
 - `throughput_mbps` (decimal Mbps) is finished bytes over the span from the first file's start to the last file's finish; `null` without timings.
-- `retries` sums the files' retry counters. `errors` groups the files' failure reasons (top 5, each cut to 300 characters).
+- `retries` sums the files' retry counters. `errors` groups the files' failure reasons (top 5, each cut to 300 characters); the job's `reason` is cut to 300 characters too.
 - `monitor_url` is `[fts] monitor_url` if set, else derived when `fts_host` is on port 8446, else `null`.
 - Times are ISO 8601 UTC.
 - Error codes: `unreachable`, `timeout`, `auth` (FTS refused DMM's certificate), `not_found` (FTS has no such job, for instance purged), `too_large` (answer over 10 MiB), `bad_response`, `host_mismatch` (Rucio recorded the job on an FTS server other than `[fts] fts_host`, which DMM does not query).
@@ -106,4 +106,4 @@ Status codes: `200`; `400` malformed job id; `404` FTS has no such job; `422` ba
 
 ## Limits
 
-One FTS request per job (`GET /jobs/{id}?files=...`, the call Rucio's own client makes), each with a 5 s connect and `query_timeout` read timeout and a 10 MiB cap on the answer. At most 50 jobs per call, 5 in flight, 30 s in all. Job answers are cached for 10 s, so polling does not multiply load on FTS. Jobs on a different FTS server than `[fts] fts_host` are reported as `host_mismatch`.
+One FTS request per job (`GET /jobs/{id}?files=...`, the call Rucio's own client makes), each with a 5 s connect and `query_timeout` read timeout and a 10 MiB cap on the answer. At most 50 jobs per call, 5 in flight, 30 s in all. Job answers are cached for 10 s (up to 256 jobs, jobs with more than 5000 files are not cached), so polling does not multiply load on FTS. Jobs on a different FTS server than `[fts] fts_host` are reported as `host_mismatch`.

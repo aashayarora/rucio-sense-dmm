@@ -1,10 +1,6 @@
-"""
-Read-only view of FTS jobs for the /api endpoints.
-
-Goes through core.fts.FTSClient, so it uses the same [fts] host and certificate
-DMM already uses to set link limits. A value FTS did not give is None, never 0.
-"""
+"""Read-only FTS job views for the API over core.fts.FTSClient. A value FTS did not give is None, never 0."""
 import logging
+import math
 import re
 import threading
 import time
@@ -17,13 +13,14 @@ from dmm.core.config import config_get
 from dmm.core.fts import FTSClient, FTSQueryError
 
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
-# Fields asked of FTS per file; Rucio's own client asks for the same kind.
+# The file fields Rucio's own client asks for.
 _FILE_FIELDS = "file_id,file_state,source_surl,dest_surl,filesize,reason,retry,start_time,finish_time"
 _MAX_WORKERS = 5
 # Wall-clock budget for one request's fan-out, on top of each call's own timeout.
 _DEADLINE_SECONDS = 30
 _CACHE_SECONDS = 10
 _CACHE_MAX = 256
+_CACHE_MAX_FILES = 5000
 _TOP_ERRORS = 5
 _REASON_CHARS = 300
 
@@ -54,6 +51,16 @@ def _iso(value):
     return when.isoformat().replace("+00:00", "Z") if when else None
 
 
+def _number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value
+
+
+def _text(value):
+    return value[:_REASON_CHARS] if isinstance(value, str) and value else None
+
+
 def monitor_url(host, job_id):
     """FTS's web monitor for a job: [fts] monitor_url if set, else the usual :8449 next to a :8446 REST port."""
     base = config_get("fts", "monitor_url", default=None)
@@ -67,6 +74,8 @@ def monitor_url(host, job_id):
 
 def _load(job_id):
     """The FTS job and its files, as FTS gave them. Raises FTSQueryError."""
+    if not isinstance(job_id, str) or not JOB_ID_RE.match(job_id):
+        raise FTSQueryError("bad_response", "FTS job id is malformed")
     now = time.monotonic()
     with _cache_lock:
         hit = _cache.get(job_id)
@@ -76,19 +85,20 @@ def _load(job_id):
     if not isinstance(job, dict):
         raise FTSQueryError("bad_response", f"FTS answer for job {job_id} is not an object")
     files = job.pop("files", None)
-    if files is not None and not isinstance(files, list):
+    if files is not None and (not isinstance(files, list) or not all(isinstance(f, dict) for f in files)):
         raise FTSQueryError("bad_response", f"FTS answer for job {job_id} has malformed files")
-    with _cache_lock:
-        if len(_cache) >= _CACHE_MAX:
-            _cache.clear()
-        _cache[job_id] = (now, (job, files))
+    if files is None or len(files) <= _CACHE_MAX_FILES:
+        with _cache_lock:
+            if len(_cache) >= _CACHE_MAX:
+                _cache.clear()
+            _cache[job_id] = (now, (job, files))
     return job, files
 
 
 def _throughput_mbps(finished):
     starts = [t for t in (_timestamp(f.get("start_time")) for f in finished) if t]
     ends = [t for t in (_timestamp(f.get("finish_time")) for f in finished) if t]
-    sizes = [f.get("filesize") for f in finished]
+    sizes = [_number(f.get("filesize")) for f in finished]
     if not starts or not ends or any(s is None for s in sizes):
         return None
     seconds = (max(ends) - min(starts)).total_seconds()
@@ -113,7 +123,7 @@ def summarize(job_id, host, job, files):
         "dest_se": job.get("dest_se"),
         "submit_time": _iso(job.get("submit_time")),
         "finish_time": _iso(job.get("job_finished")),
-        "reason": job.get("reason") or None,
+        "reason": _text(job.get("reason")),
         "monitor_url": monitor_url(host, job_id),
         "files": None,
         "bytes": None,
@@ -123,18 +133,20 @@ def summarize(job_id, host, job, files):
     }
     if files is None:
         return out
-    finished = [f for f in files if f.get("file_state") == "FINISHED"]
-    sizes = [f.get("filesize") for f in files]
-    out["files"] = {"total": len(files), "by_state": dict(Counter(f.get("file_state") for f in files))}
+    states = [f.get("file_state") if isinstance(f.get("file_state"), str) else "UNKNOWN" for f in files]
+    finished = [f for f, state in zip(files, states) if state == "FINISHED"]
+    sizes = [_number(f.get("filesize")) for f in files]
+    out["files"] = {"total": len(files), "by_state": dict(Counter(states))}
+    done_sizes = [_number(f.get("filesize")) for f in finished]
     out["bytes"] = {
-        "done": None if any(f.get("filesize") is None for f in finished) else sum(f["filesize"] for f in finished),
+        "done": None if any(s is None for s in done_sizes) else sum(done_sizes),
         "total": None if any(s is None for s in sizes) else sum(sizes),
     }
     out["throughput_mbps"] = _throughput_mbps(finished)
-    if any(f.get("retry") is not None for f in files):
-        retries = [f.get("retry") or 0 for f in files]
+    if any(_number(f.get("retry")) is not None for f in files):
+        retries = [_number(f.get("retry")) or 0 for f in files]
         out["retries"] = {"total": sum(retries), "files_retried": sum(1 for r in retries if r)}
-    reasons = Counter((f["reason"] or "")[:_REASON_CHARS] for f in files if f.get("reason"))
+    reasons = Counter(text for text in (_text(f.get("reason")) for f in files) if text)
     out["errors"] = [{"reason": r, "count": n} for r, n in reasons.most_common(_TOP_ERRORS)]
     return out
 
@@ -146,12 +158,12 @@ def _query(job_id, host):
         return _error(job_id, host, "host_mismatch", f"Job is on {host}; DMM only queries {configured}")
     try:
         job, files = _load(job_id)
+        return summarize(job_id, configured, job, files)
     except FTSQueryError as e:
         return _error(job_id, configured, e.code, e.message)
     except Exception as e:
         logging.error(f"Unexpected error reading FTS job {job_id}: {e}", exc_info=True)
         return _error(job_id, configured, "bad_response", f"Unreadable FTS answer for job {job_id}")
-    return summarize(job_id, configured, job, files)
 
 
 def query_jobs(jobs):
@@ -160,10 +172,17 @@ def query_jobs(jobs):
     try:
         futures = [(job_id, host, pool.submit(_query, job_id, host)) for job_id, host in jobs]
         wait([f for _, _, f in futures], timeout=_DEADLINE_SECONDS)
-        return [
-            f.result() if f.done() else _error(job_id, host, "timeout", f"No answer from FTS within {_DEADLINE_SECONDS}s")
-            for job_id, host, f in futures
-        ]
+        results = []
+        for job_id, host, f in futures:
+            if not f.done():
+                results.append(_error(job_id, host, "timeout", f"No answer from FTS within {_DEADLINE_SECONDS}s"))
+                continue
+            try:
+                results.append(f.result())
+            except Exception:
+                logging.exception(f"Unexpected error summarising FTS job {job_id}")
+                results.append(_error(job_id, host, "bad_response", f"Unreadable FTS answer for job {job_id}"))
+        return results
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
