@@ -165,9 +165,11 @@ This section isn't in the sample. Every key has a default.
 | `cert` | required when `enabled` | Client certificate for FTS. |
 | `key` | required when `enabled` | Its private key. |
 | `ca_path` | `/etc/grid-security/certificates/` | Directory of CA certificates FTS's server certificate is checked against (IGTF bundle, hashed). Only read when `enabled`. |
-| `enabled` | `false` | Whether DMM sets per-link stream limits in FTS. Off by default, because FTS 4's optimizer picks the streams itself. While it is off, DMM doesn't run the FTS modifier, ignores `default_num_streams` and `[fts-streams]`, and refuses `update_fts_limit`. With it on, DMM refuses to start if `fts_host`, `cert` or `key` is unset, the certificate or key can't be read, or `ca_path` isn't a directory. With it off, none of them is read. Transfer monitoring doesn't depend on it: it reads the rule's progress from Rucio and never contacts FTS. |
+| `enabled` | `false` | Whether DMM sets per-link stream limits in FTS. Off by default, because FTS 4's optimizer picks the streams itself. While it is off, DMM doesn't run the FTS modifier, ignores `default_num_streams` and `[fts-streams]`, and refuses `update_fts_limit`. With it on, DMM refuses to start if `fts_host`, `cert` or `key` is unset, the certificate or key can't be read, or `ca_path` isn't a directory. With it off, none of them is read. Transfer monitoring doesn't depend on it: it reads the rule's progress from Rucio and never contacts FTS. The read-only [FTS jobs API](fts-jobs-api.md) doesn't depend on it either: it needs only `fts_host`, `cert`, `key` and `ca_path`. |
 | `default_num_streams` | `20` | Stream limit for a site pair that has no entry in `[fts-streams]`. |
 | `max_delete_retries` | `3` | Attempts at removing a finished request's link/SE limits from FTS. After that DMM stops trying and leaves them in place, which does no harm. |
+| `query_timeout` | `10` | Seconds to wait for each answer from FTS when the [FTS jobs API](fts-jobs-api.md) reads a job (connecting waits at most 5). |
+| `monitor_url` | derived | Base URL of FTS's web monitor, e.g. `https://fts3-pilot.cern.ch:8449/fts3/ftsmon`, for the `monitor_url` link in the jobs API. Unset: derived from `fts_host` when it is on port 8446, otherwise the link is `null`. |
 
 ## `[rucio]`
 

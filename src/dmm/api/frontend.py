@@ -33,7 +33,8 @@ from dmm.core.allocation import refresh_all_sites
 from dmm.core.sense_triage import RECOMMENDATIONS
 from dmm.core.health import health_report
 from dmm.api.serializers import _iso, mesh_to_dict, request_to_dict, site_to_dict
-from dmm.core.fts import stream_adjustment_enabled
+from dmm.core.fts import FTSQueryError, fts_query_configured, stream_adjustment_enabled
+from dmm.core import fts_jobs
 from dmm.core.sense import cancel_link, delete_instance
 from dmm.core.utils import release_endpoints_and_addresses
 from dmm.core.liveness import liveness_view
@@ -796,6 +797,85 @@ async def api_get_request(rule_id: str, session=None):
     if req is None:
         raise HTTPException(status_code=404, detail=f"Request '{rule_id}' not found")
     return JSONResponse(content=request_to_dict(req, detail=True))
+
+
+@databased
+def _tracked_fts_jobs(rule_id, session=None):
+    """(job id, host) pairs the FTS monitor noted for a rule, or None if there is no such request."""
+    req = DBRequest.get_by_id(rule_id, session=session, use_lock=False)
+    if req is None:
+        return None
+    tracked = req.fts_jobs if isinstance(req.fts_jobs, dict) else {}
+    return req.fts_jobs is not None, [
+        (job_id, job.get("host") if isinstance(job, dict) else None) for job_id, job in tracked.items()
+    ]
+
+
+def _require_fts_query():
+    if not fts_query_configured():
+        raise HTTPException(status_code=503, detail="FTS queries are not configured: set [fts] fts_host, cert and key")
+
+
+# FTS errors that mean "could not ask", as opposed to "asked, and this job is not there".
+_FTS_UNAVAILABLE = {"unreachable": 502, "timeout": 504, "auth": 502, "bad_response": 502, "too_large": 502}
+
+
+@api.get("/api/requests/{rule_id}/fts-jobs")
+async def api_request_fts_jobs(
+    rule_id: str,
+    limit: int = Query(10, ge=1, le=50, description="Jobs queried from FTS per call"),
+    offset: int = Query(0, ge=0),
+):
+    """FTS jobs DMM tracks for a rule, each read live from FTS. Paged in the order DMM found them."""
+    _require_fts_query()
+    try:
+        tracked = await run_in_threadpool(_tracked_fts_jobs, rule_id)
+    except Exception as e:
+        logging.error(e, exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal server error")
+    if tracked is None:
+        raise HTTPException(status_code=404, detail=f"Request '{rule_id}' not found")
+    monitored, jobs = tracked
+    try:
+        results = await run_in_threadpool(fts_jobs.query_jobs, jobs[offset:offset + limit])
+    except Exception as e:
+        logging.error(e, exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal server error")
+    if results and all(r["status"] == "error" and r["error"]["code"] in _FTS_UNAVAILABLE for r in results):
+        error = results[0]["error"]
+        raise HTTPException(status_code=_FTS_UNAVAILABLE[error["code"]], detail=error["message"])
+    return JSONResponse(content={
+        "rule_id": rule_id,
+        # False until the FTS monitor has looked at the rule: then the empty list means "not known", not "none".
+        "monitored": monitored,
+        "total": len(jobs),
+        "count": len(results),
+        "offset": offset,
+        "limit": limit,
+        "jobs": results,
+    })
+
+
+@api.get("/api/fts/jobs/{job_id}")
+async def api_get_fts_job(
+    job_id: str,
+    files: bool = Query(False, description="Include a page of the job's files"),
+    file_state: Optional[str] = Query(None, description="Only list files in this FTS file state"),
+    file_limit: int = Query(100, ge=1, le=1000),
+    file_offset: int = Query(0, ge=0),
+):
+    """One job on DMM's configured FTS server, read live. The counts cover all files; the list is paged."""
+    if not fts_jobs.JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=400, detail="Invalid FTS job id")
+    _require_fts_query()
+    try:
+        out = await run_in_threadpool(fts_jobs.job_detail, job_id, files, file_state, file_limit, file_offset)
+    except FTSQueryError as e:
+        raise HTTPException(status_code=404 if e.code == "not_found" else _FTS_UNAVAILABLE.get(e.code, 502), detail=e.message)
+    except Exception as e:
+        logging.error(e, exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal server error")
+    return JSONResponse(content=out)
 
 
 @api.get("/api/sites")

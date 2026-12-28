@@ -4,10 +4,12 @@ import os
 import requests
 import urllib
 
-from dmm.core.config import config_get, config_get_bool
+from dmm.core.config import config_get, config_get_bool, config_get_float
 
 
 _DEFAULT_CA_PATH = "/etc/grid-security/certificates/"
+_CONNECT_TIMEOUT = 5
+_MAX_QUERY_BYTES = 10 * 1024 * 1024
 
 
 def stream_adjustment_enabled():
@@ -18,7 +20,8 @@ def check_fts_config():
     """
     Raise at startup if stream adjustment is on without what talking to FTS needs:
     its endpoint, a readable client certificate and key, and the CA directory.
-    Nothing else in DMM contacts FTS, so with it off none of these are required.
+    Reading jobs for the API (core/fts_jobs.py) needs the same settings but is
+    checked per request, so with it off none of these are required at startup.
     """
     missing = [key for key in ("fts_host", "cert", "key") if not config_get("fts", key, default=None)]
     if missing:
@@ -32,6 +35,20 @@ def check_fts_config():
 
 def fts_ca_path():
     return config_get("fts", "ca_path", default=_DEFAULT_CA_PATH)
+
+
+class FTSQueryError(Exception):
+    """A read from FTS that failed. `code` is one of unreachable, timeout, auth, not_found, too_large, bad_response."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def fts_query_configured():
+    """Reading from FTS needs the same host, certificate and key as changing its config, but not [fts] enabled."""
+    return all(config_get("fts", key, default=None) for key in ("fts_host", "cert", "key"))
 
 
 class FTSClient:
@@ -66,6 +83,39 @@ class FTSClient:
             logging.error(f"Error while modifying FTS config for {endpoint}: {e}", exc_info=True)
             return False
     
+    def get_json(self, endpoint, params=None, max_bytes=_MAX_QUERY_BYTES):
+        """GET a JSON document from FTS, bounded in time and size. Raises FTSQueryError; never returns a falsy failure."""
+        timeout = (_CONNECT_TIMEOUT, config_get_float("fts", "query_timeout", default=10.0))
+        try:
+            with requests.get(
+                self.fts_host + endpoint,
+                params=params,
+                headers=self.headers,
+                cert=self.cert,
+                verify=self.capath,
+                timeout=timeout,
+                stream=True,
+            ) as response:
+                if response.status_code == 404:
+                    raise FTSQueryError("not_found", f"FTS has no {endpoint}")
+                if response.status_code in (401, 403):
+                    raise FTSQueryError("auth", f"FTS refused DMM's certificate for {endpoint} ({response.status_code})")
+                if response.status_code != 200:
+                    raise FTSQueryError("bad_response", f"FTS answered {response.status_code} for {endpoint}")
+                body = bytearray()
+                for chunk in response.iter_content(chunk_size=65536):
+                    body.extend(chunk)
+                    if len(body) > max_bytes:
+                        raise FTSQueryError("too_large", f"FTS answer for {endpoint} is over {max_bytes} bytes")
+        except requests.Timeout:
+            raise FTSQueryError("timeout", f"FTS did not answer {endpoint} within {timeout[1]:g}s")
+        except requests.RequestException as e:
+            raise FTSQueryError("unreachable", f"Could not reach FTS at {self.fts_host}: {type(e).__name__}")
+        try:
+            return json.loads(body)
+        except ValueError:
+            raise FTSQueryError("bad_response", f"FTS answer for {endpoint} is not JSON")
+
     def _send_delete(self, endpoint, params=None):
         logging.debug(f"FTS DELETE {self.fts_host}{endpoint} params={params}")
         try:

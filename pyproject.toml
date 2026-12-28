@@ -43,3 +43,10 @@ dmm = ["api/templates/*.html", "api/static/*"]
 [project.urls]
 Homepage = "https://github.com/aashayarora/rucio-sense-dmm"
 Issues = "https://github.com/aashayarora/rucio-sense-dmm/issues"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
